@@ -42,7 +42,7 @@ alone. Every command below prints JSON with `--format json`.
 lif add "Write the parser" --body "Start with the grammar."
 ```
 
-`lif show` prints one task.
+`lif show` prints one task, followed by its log: each note and move, oldest first.
 
 ```sh
 lif show app-1
@@ -59,6 +59,21 @@ lif list --kind active --state todo
 
 ```sh
 lif edit app-1 --title "Write the config parser"
+```
+
+`lif move` moves a task to another state and records the move in its log. It is the only way to
+change a state, and it refuses a move the config does not list. The one exception is a task whose
+state the config no longer defines, which may move to any state the config defines. `--note`
+records a note with the move, and `--note -` reads it from stdin.
+
+```sh
+lif move app-1 doing --note "Starting with the grammar."
+```
+
+`lif note` adds a note to a task's log. `-` as the text reads stdin.
+
+```sh
+lif note app-1 "The grammar needs a second pass."
 ```
 
 ## Develop

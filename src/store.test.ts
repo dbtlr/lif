@@ -4,6 +4,7 @@ import { chmod, copyFile, link, mkdir, readdir, readFile, writeFile } from 'node
 import { dirname, join } from 'node:path';
 
 import type { Board } from './board';
+import { MIGRATIONS } from './migrations';
 import { openStore, relocateDatabase, write } from './store';
 import { boardLeftBehind, onTerminal, runLif, snapshot, temporaryDirectory } from './testing';
 
@@ -29,7 +30,30 @@ describe('the store', () => {
     const database = await openStore(board);
     database.close();
 
-    expect(versionOf(board.database)).toBe(1);
+    expect(versionOf(board.database)).toBe(MIGRATIONS.length);
+  });
+
+  test('adds the log to a database at version 1, and keeps its tasks', async () => {
+    const board = await boardIn();
+    await mkdir(dirname(board.database));
+    const old = new Database(board.database, { create: true });
+    old.run(MIGRATIONS[0] ?? '');
+    old.run(
+      "INSERT INTO task (title, state, position, created_at) VALUES ('Kept', 'todo', 1, '2026-01-01T00:00:00.000Z')",
+    );
+    old.run('PRAGMA user_version = 1');
+    old.close();
+
+    const database = await openStore(board);
+    const tasks = database.query('SELECT title FROM task').all();
+    const schema = database
+      .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE tbl_name = 'log'")
+      .all();
+    database.close();
+
+    expect(tasks).toEqual([{ title: 'Kept' }]);
+    expect(schema.map(({ name }) => name)).toEqual(['log', 'log_task_entry']);
+    expect(versionOf(board.database)).toBe(2);
   });
 
   test('changes nothing when it opens a database again', async () => {
@@ -289,7 +313,7 @@ describe('relocating a database', () => {
     expect(await relocateDatabase(leftBehind(paths))).toBe('already-relocated');
 
     expect(await readFile(paths.to, 'utf8')).toBe('another run');
-    expect(versionOf(paths.from)).toBe(1);
+    expect(versionOf(paths.from)).toBe(MIGRATIONS.length);
   });
 
   test('answers that it is already relocated when the old database is gone', async () => {
@@ -330,7 +354,7 @@ describe('relocating a database', () => {
         await chmod(locked, 0o700);
       }
 
-      expect(versionOf(paths.from)).toBe(1);
+      expect(versionOf(paths.from)).toBe(MIGRATIONS.length);
       expect(await titles(paths.root)).toEqual(['Made outside git']);
     },
   );

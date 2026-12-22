@@ -11,4 +11,16 @@ export const MIGRATIONS: readonly string[] = [
      position   INTEGER NOT NULL,
      created_at TEXT NOT NULL
    ) STRICT`,
+  // The log of each task. Entries are added and never changed.
+  `CREATE TABLE log (
+     entry      INTEGER PRIMARY KEY AUTOINCREMENT,
+     task       INTEGER NOT NULL REFERENCES task (number),
+     at         TEXT NOT NULL,
+     from_state TEXT,
+     to_state   TEXT,
+     note       TEXT,
+     CHECK ((from_state IS NULL) = (to_state IS NULL)),
+     CHECK (to_state IS NOT NULL OR note IS NOT NULL)
+   ) STRICT;
+   CREATE INDEX log_task_entry ON log (task, entry)`,
 ];

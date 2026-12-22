@@ -13,7 +13,7 @@ const boardWith = async (...states: string[]) => {
     // oxlint-disable-next-line eslint/no-await-in-loop
     await runLif(primary, ['add', `in ${state}`]);
   }
-  // No command moves a task yet, so the test writes the states.
+  // The test writes the states, so that it need not walk the moves to reach each one.
   if (states.length > 0) {
     const database = new Database(join(primary, '.git', 'lif', 'lif.db'));
     for (const [index, state] of states.entries()) {

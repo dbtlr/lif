@@ -8,6 +8,8 @@ import { add } from './add';
 import { edit } from './edit';
 import { init } from './init';
 import { list } from './list';
+import { move } from './move';
+import { note } from './note';
 import { show } from './show';
 
 export const lif = new Application('lif', {
@@ -19,6 +21,8 @@ export const lif = new Application('lif', {
   .command(show)
   .command(list)
   .command(edit)
+  .command(move)
+  .command(note)
   .action(({ command, graph, out }) =>
     out.render({ command, graph, variant: 'extended' }, helpPage),
   );
