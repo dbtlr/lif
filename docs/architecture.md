@@ -4,9 +4,9 @@ Start with the [principles](principles.md). These constraints are the rules that
 
 ## The board
 
-**One resolver finds the board.** Every command reaches the board through one resolver. From any worktree of a clone, the resolver finds the board in the primary checkout. Nothing opens `.lif/`, the directory that holds the board, relative to the current directory.
+**One resolver finds the board.** Every command reaches the board through one resolver. From any worktree of a clone, the resolver finds the board in the primary checkout. Outside git, it finds the nearest `.lif/` at or above the working directory. Nothing else opens `.lif/`, the directory that holds the board, relative to the current directory.
 
-A second lookup would give a worktree its own empty board, and two agents in one clone would stop seeing each other's work.
+A second lookup would give a worktree its own empty board, and two agents in one clone would stop seeing each other's work. `src/board.test.ts` proves that the resolver finds the primary checkout's board from its worktrees and subdirectories.
 
 ## The lifecycle
 

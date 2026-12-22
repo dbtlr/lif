@@ -1,0 +1,152 @@
+import { describe, expect, test } from 'bun:test';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+
+import { Application } from '@loomcli/core';
+
+import { requireBoard, resolveBoard } from './board';
+import { mockIn, repositoryWithWorktree, runGit, temporaryDirectory } from './testing';
+
+/** What the resolver answers in `cwd`, asked from an action as a command asks it. */
+const resolveIn = async (cwd: string, env: Record<string, string> = {}) => {
+  const probe = new Application('probe', { description: 'Runs the resolver.' }).action(
+    async ({ host, out }) => {
+      const { directory, exists } = await resolveBoard(host);
+      await out.print(JSON.stringify({ directory, exists }));
+    },
+  );
+  const mock = mockIn(cwd, { env });
+  await probe.run({ process: mock });
+  return mock.exitCode === 0 ? JSON.parse(mock.stdout.text) : mock.stderr.text;
+};
+
+const subdirectory = async (parent: string): Promise<string> => {
+  const directory = join(parent, 'a', 'b');
+  await mkdir(directory, { recursive: true });
+  return directory;
+};
+
+describe('the resolver', () => {
+  test('finds the board in the primary checkout from every worktree and subdirectory', async () => {
+    const { linked, primary } = await repositoryWithWorktree();
+    const places = [primary, await subdirectory(primary), linked, await subdirectory(linked)];
+    const directory = join(primary, '.lif');
+
+    const before = await Promise.all(places.map((place) => resolveIn(place)));
+
+    expect(before).toEqual(places.map(() => ({ directory, exists: false })));
+
+    await mkdir(directory);
+    // A stray board in a linked worktree is not the clone's board.
+    await mkdir(join(linked, '.lif'));
+    const after = await Promise.all(places.map((place) => resolveIn(place)));
+
+    expect(after).toEqual(places.map(() => ({ directory, exists: true })));
+  });
+
+  test('ignores the git variables that a git hook sets', async () => {
+    const { primary } = await repositoryWithWorktree();
+
+    const answer = await resolveIn(await subdirectory(primary), { GIT_DIR: join(primary, '.git') });
+
+    expect(answer).toEqual({ directory: join(primary, '.lif'), exists: false });
+  });
+
+  test('finds the primary checkout from inside the git directory', async () => {
+    const { primary } = await repositoryWithWorktree();
+
+    const answer = await resolveIn(join(primary, '.git'));
+
+    expect(answer).toEqual({ directory: join(primary, '.lif'), exists: false });
+  });
+
+  test('keeps a submodule board in the submodule, from its worktrees too', async () => {
+    const { primary, root } = await repositoryWithWorktree();
+    const parent = join(root, 'parent');
+    await runGit(root, 'init', '-q', parent);
+    await runGit(
+      parent,
+      '-c',
+      'protocol.file.allow=always',
+      'submodule',
+      'add',
+      '-q',
+      primary,
+      'sub',
+    );
+    const submodule = join(parent, 'sub');
+    const linked = join(root, 'sub-linked');
+    await runGit(submodule, 'worktree', 'add', '-q', linked);
+    const expected = { directory: join(submodule, '.lif'), exists: false };
+
+    expect(await resolveIn(submodule)).toEqual(expected);
+    expect(await resolveIn(linked)).toEqual(expected);
+  });
+
+  test('refuses a linked worktree when git cannot name the primary checkout', async () => {
+    const root = await temporaryDirectory();
+    const primary = join(root, 'primary');
+    const linked = join(root, 'linked');
+    await runGit(root, 'init', '-q', `--separate-git-dir=${join(root, 'store')}`, primary);
+    await runGit(primary, 'commit', '-q', '--allow-empty', '-m', 'init');
+    await runGit(primary, 'worktree', 'add', '-q', linked);
+
+    expect(await resolveIn(primary)).toEqual({ directory: join(primary, '.lif'), exists: false });
+    expect(await resolveIn(linked)).toContain('no primary checkout');
+  });
+
+  test('refuses a bare repository, which has no primary checkout', async () => {
+    const { primary, root } = await repositoryWithWorktree();
+    const bare = join(root, 'bare.git');
+    await runGit(root, 'clone', '-q', '--bare', primary, bare);
+    const linked = join(root, 'bare-linked');
+    await runGit(bare, 'worktree', 'add', '-q', linked);
+
+    expect(await resolveIn(bare)).toContain('no primary checkout');
+    expect(await resolveIn(linked)).toContain('no primary checkout');
+  });
+
+  test('walks up to the nearest board outside git', async () => {
+    const root = await temporaryDirectory();
+    const inner = join(root, 'inner');
+    const deep = await subdirectory(inner);
+
+    expect(await resolveIn(deep)).toEqual({ directory: join(deep, '.lif'), exists: false });
+
+    await mkdir(join(root, '.lif'));
+
+    expect(await resolveIn(deep)).toEqual({ directory: join(root, '.lif'), exists: true });
+
+    await mkdir(join(inner, '.lif'));
+
+    expect(await resolveIn(deep)).toEqual({ directory: join(inner, '.lif'), exists: true });
+  });
+});
+
+describe('a command that needs a board', () => {
+  const needy = new Application('probe', { description: 'Runs the resolver.' }).action(
+    async ({ host }) => {
+      await requireBoard(host);
+    },
+  );
+
+  test('fails with a message that names lif init when there is none', async () => {
+    const mock = mockIn(await temporaryDirectory());
+
+    await needy.run({ process: mock });
+
+    expect(mock.stderr.text).toContain('`lif init`');
+    expect(mock.exitCode).toBe(1);
+  });
+
+  test('carries on when there is one', async () => {
+    const root = await temporaryDirectory();
+    await mkdir(join(root, '.lif'));
+    const mock = mockIn(root);
+
+    await needy.run({ process: mock });
+
+    expect(mock.stderr.text).toBe('');
+    expect(mock.exitCode).toBe(0);
+  });
+});

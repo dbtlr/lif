@@ -11,12 +11,15 @@ describe('lif', () => {
     expect(() => assertAssembles(lif)).not.toThrow();
   });
 
-  test('says it has no commands yet when run with no arguments', async () => {
-    const mock = mockProcess({ argv: [] });
+  test('shows help when run with no arguments', async () => {
+    const bare = mockProcess({ argv: [] });
+    const asked = mockProcess({ argv: ['--help'] });
 
-    await lif.run({ process: mock });
+    await lif.run({ process: bare });
+    await lif.run({ process: asked });
 
-    expect(mock.stdout.text).toBe('lif has no commands yet.\n');
-    expect(mock.exitCode).toBe(0);
+    expect(bare.stdout.text).toBe(asked.stdout.text);
+    expect(bare.stdout.text).toContain('init');
+    expect(bare.exitCode).toBe(0);
   });
 });

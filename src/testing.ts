@@ -1,0 +1,99 @@
+import { afterEach } from 'bun:test';
+import { mkdtemp, readdir, readFile, realpath, rm, stat } from 'node:fs/promises';
+import { join, relative } from 'node:path';
+
+import { processHandle } from '@loomcli/core';
+import { mockProcess } from '@loomcli/testing';
+
+const host = processHandle();
+
+/**
+ * A mock's `git` that runs the real one, cut off from the machine's git configuration and from any
+ * repository that encloses the temporary directory.
+ */
+const git = async ({
+  args,
+  cwd,
+  env,
+}: {
+  args: readonly string[];
+  cwd: string;
+  env: Readonly<Record<string, string | undefined>>;
+}) => {
+  const exit = await host.spawn('git', args, {
+    cwd,
+    env: {
+      ...env,
+      GIT_AUTHOR_EMAIL: 't@example.com',
+      GIT_AUTHOR_NAME: 't',
+      GIT_CEILING_DIRECTORIES: host.tmpdir,
+      GIT_COMMITTER_EMAIL: 't@example.com',
+      GIT_COMMITTER_NAME: 't',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_CONFIG_NOSYSTEM: '1',
+      PATH: host.env.PATH,
+    },
+  }).exited;
+  if (exit.kind !== 'exited') {
+    throw new Error('git did not run');
+  }
+  return { code: exit.code, stderr: exit.stderr.text, stdout: exit.stdout.text };
+};
+
+export const programs = { git };
+
+/** A mock process in `cwd` whose child `git` is real. */
+export const mockIn = (cwd: string, fields: Parameters<typeof mockProcess>[0] = {}) =>
+  mockProcess({ cwd, programs, ...fields });
+
+/** Runs `git` in `cwd` and answers its stdout, failing the test when git fails. */
+export const runGit = async (cwd: string, ...args: string[]): Promise<string> => {
+  const answer = await git({ args, cwd, env: {} });
+  if (answer.code !== 0) {
+    throw new Error(answer.stderr);
+  }
+  return answer.stdout;
+};
+
+const temporary: string[] = [];
+afterEach(async () => {
+  await Promise.all(
+    temporary.splice(0).map((directory) => rm(directory, { force: true, recursive: true })),
+  );
+});
+
+/** A new temporary directory by its real path, removed when the test ends. */
+export const temporaryDirectory = async (): Promise<string> => {
+  const prefix = join(host.tmpdir, 'lif-');
+  const made = await mkdtemp(prefix);
+  const directory = await realpath(made);
+  temporary.push(directory);
+  return directory;
+};
+
+/** A repository at `<root>/<name>` with one commit and a linked worktree at `<root>/linked`. */
+export const repositoryWithWorktree = async (name = 'main') => {
+  const root = await temporaryDirectory();
+  const primary = join(root, name);
+  const linked = join(root, 'linked');
+  await runGit(root, 'init', '-q', primary);
+  await runGit(primary, 'commit', '-q', '--allow-empty', '-m', 'init');
+  await runGit(primary, 'worktree', 'add', '-q', linked);
+  return { linked, primary, root };
+};
+
+/** Every file under `directory` with its content and modification time, to show nothing changed. */
+export const snapshot = async (directory: string): Promise<string[]> => {
+  const entries = await readdir(directory, { recursive: true, withFileTypes: true });
+  const files = await Promise.all(
+    entries
+      .filter((entry) => entry.isFile())
+      .map(async (entry) => {
+        const path = join(entry.parentPath, entry.name);
+        const { mtimeMs } = await stat(path);
+        const content = await readFile(path, 'base64');
+        return `${relative(directory, path)} ${mtimeMs} ${content}`;
+      }),
+  );
+  return files.toSorted();
+};
