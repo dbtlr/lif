@@ -115,3 +115,27 @@ describe('lif show', () => {
     }
   });
 });
+
+describe('the tags of a task', () => {
+  test('show in the record after the state, sorted, and in JSON', async () => {
+    const { primary } = await boardWithWorktree();
+    await runLif(primary, ['add', 'First', '--tag', 'p1', '--tag', 'bug']);
+
+    const text = await runLif(primary, ['show', '1']);
+    const json = await runLif(primary, ['show', '1', '--format', 'json']);
+
+    expect(text.stdout.text).toMatch(/^state +todo \(open\)\ntags +bug, p1$/m);
+    expect(JSON.parse(json.stdout.text).tags).toEqual(['bug', 'p1']);
+  });
+
+  test('are left out of the record when there are none', async () => {
+    const { primary } = await boardWithWorktree();
+    await runLif(primary, ['add', 'First']);
+
+    const text = await runLif(primary, ['show', '1']);
+    const json = await runLif(primary, ['show', '1', '--format', 'json']);
+
+    expect(text.stdout.text).not.toContain('tags');
+    expect(JSON.parse(json.stdout.text).tags).toEqual([]);
+  });
+});

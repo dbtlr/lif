@@ -76,6 +76,35 @@ lif move app-1 doing --note "Starting with the grammar."
 lif note app-1 "The grammar needs a second pass."
 ```
 
+## Tags
+
+A task can carry tags. A tag is 1 to 64 characters with no whitespace, no comma, and no control
+character, and tags are compared exactly, so `Bug` and `bug` are two tags.
+
+```sh
+lif tag app-1 bug area:cli   # add tags
+lif untag app-1 area:cli     # remove tags
+lif tags                     # list each tag with the number of tasks that carry it
+```
+
+`lif add` and `lif list` take `--tag`, which may repeat. `lif list` shows the tasks that carry every
+named tag, and still leaves out finished ones unless `--state`, `--kind`, or `--all` asks for them.
+
+```sh
+lif add "Fix the parser" --tag bug
+lif list --tag bug --tag area:cli
+```
+
+The config names and explains the known tags:
+
+```yaml
+tags:
+  bug: { means: "Something that worked and no longer does." }
+  p1: { means: "Do before anything unmarked." }
+```
+
+Any tag is accepted, and `lif tags` shows which ones are known.
+
 ## Develop
 
 lif needs the Bun version named under `engines` in `package.json`, and Node.js on `PATH`, because Vite+ and `loom build` run on Node: 22.23.2 or later in 22.x, 24.11 or later in 24.x, or 26 and later.

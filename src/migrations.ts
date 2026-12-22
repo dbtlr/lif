@@ -23,4 +23,11 @@ export const MIGRATIONS: readonly string[] = [
      CHECK (to_state IS NOT NULL OR note IS NOT NULL)
    ) STRICT;
    CREATE INDEX log_task_entry ON log (task, entry)`,
+  // The tags of each task. Whether a tag is known is read from the config, never stored.
+  `CREATE TABLE tag (
+     task INTEGER NOT NULL REFERENCES task (number),
+     name TEXT NOT NULL,
+     PRIMARY KEY (task, name)
+   ) STRICT, WITHOUT ROWID;
+   CREATE INDEX tag_name ON tag (name, task)`,
 ];

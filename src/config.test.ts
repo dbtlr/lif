@@ -84,8 +84,8 @@ describe('a valid config', () => {
     expect('config' in answer && answer.config.states.get('done')?.kind).toBe('open');
   });
 
-  test('leaves the values of groups and tags unread', () => {
-    const answer = parseConfig(`${lines(...VALID)}groups: 3\ntags: { any: [thing] }\n`);
+  test('leaves the value of groups unread', () => {
+    const answer = parseConfig(`${lines(...VALID)}groups: 3\n`);
 
     expect(answer).toHaveProperty('config');
   });
@@ -278,6 +278,72 @@ test('escapes control characters it repeats from the file', () => {
   const [fault] = faultsOf(`${lines(...VALID)}"a\\nb": 1\n`);
 
   expect(fault?.message).toContain(String.raw`a\u000ab`);
+});
+
+const tagsOf = (text: string) => {
+  const answer = parseConfig(text);
+  return 'config' in answer ? [...answer.config.tags.values()] : undefined;
+};
+
+/** `VALID`, then a `tags` mapping whose first entry is on line 10. */
+const withTags = (...entries: string[]): string => lines(...VALID, 'tags:', ...entries);
+
+describe('known tags', () => {
+  test('are read in the order of the file', () => {
+    const text = withTags(
+      '  p1: { means: "Do before anything unmarked." }',
+      '  bug: { means: "Something that worked and no longer does." }',
+    );
+
+    expect(tagsOf(text)).toEqual([
+      { means: 'Do before anything unmarked.', name: 'p1' },
+      { means: 'Something that worked and no longer does.', name: 'bug' },
+    ]);
+  });
+
+  test.each([
+    ['an empty mapping', `${lines(...VALID)}tags: {}\n`],
+    ['no key', lines(...VALID)],
+    ['the default config', defaultConfig('ab')],
+  ])('are none with %s', (_, text) => {
+    expect(tagsOf(text)).toEqual([]);
+  });
+
+  test.each(['[bug]', 'bug', '3', ''])('refuses %j as the value of tags', (value) => {
+    expectFault(`${lines(...VALID)}tags: ${value}\n`, 9, '"tags"', 'mapping');
+  });
+
+  test.each(['to do', 'a,b', 'x'.repeat(65)])('refuses the key %j, which is not a tag', (key) => {
+    expectFault(withTags(`  "${key}": { means: "x" }`), 10, `"${key}"`, 'is not a tag', 'comma');
+  });
+
+  test('refuses a tag whose value is not a mapping', () => {
+    expectFault(withTags('  bug: Broken.'), 10, '"bug"', 'mapping');
+  });
+
+  test.each([
+    ['is missing', '  bug: {}'],
+    ['is empty', '  bug: { means: "" }'],
+    ['is blank', '  bug: { means: "  " }'],
+    ['is not text', '  bug: { means: 3 }'],
+  ])('refuses a tag whose means %s', (_, entry) => {
+    expectFault(withTags(entry), 10, '"bug"', 'means', 'sentence');
+  });
+
+  test('refuses another key under a tag', () => {
+    expectFault(
+      withTags('  bug:', '    means: "Broken."', '    colour: red'),
+      12,
+      '"colour"',
+      'means',
+    );
+  });
+
+  test('are checked in the same pass as the lifecycle, and answered in line order', () => {
+    const text = `${withLines({ 3: '  initial: later' })}tags:\n  bug: {}\n`;
+
+    expect(faultsOf(text).map((fault) => fault.line)).toEqual([3, 10]);
+  });
 });
 
 /** A board directory in a temporary directory, with `config.yaml` when `text` is given. */

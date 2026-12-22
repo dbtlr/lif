@@ -53,7 +53,32 @@ describe('the store', () => {
 
     expect(tasks).toEqual([{ title: 'Kept' }]);
     expect(schema.map(({ name }) => name)).toEqual(['log', 'log_task_entry']);
-    expect(versionOf(board.database)).toBe(2);
+    expect(versionOf(board.database)).toBe(MIGRATIONS.length);
+  });
+
+  test('adds the tags to a database at version 2, and keeps its tasks and log', async () => {
+    const board = await boardIn();
+    await mkdir(dirname(board.database));
+    const old = new Database(board.database, { create: true });
+    old.run(MIGRATIONS[0] ?? '');
+    old.run(MIGRATIONS[1] ?? '');
+    old.run(
+      "INSERT INTO task (title, state, position, created_at) VALUES ('Kept', 'todo', 1, '2026-01-01T00:00:00.000Z')",
+    );
+    old.run("INSERT INTO log (task, at, note) VALUES (1, '2026-01-02T00:00:00.000Z', 'Noted')");
+    old.run('PRAGMA user_version = 2');
+    old.close();
+
+    const database = await openStore(board);
+    const tasks = database.query('SELECT title FROM task').all();
+    const log = database.query('SELECT note FROM log').all();
+    const tags = database.query('SELECT task, name FROM tag').all();
+    database.close();
+
+    expect(tasks).toEqual([{ title: 'Kept' }]);
+    expect(log).toEqual([{ note: 'Noted' }]);
+    expect(tags).toEqual([]);
+    expect(versionOf(board.database)).toBe(3);
   });
 
   test('changes nothing when it opens a database again', async () => {

@@ -51,8 +51,30 @@ describe('lif add', () => {
       number: 2,
       position: 2,
       state: 'todo',
+      tags: [],
       title: 'Second',
     });
+  });
+
+  test('stores the tags of --tag with the task', async () => {
+    const { primary } = await boardWithWorktree();
+
+    const mock = await runLif(primary, ['add', 'First', '--tag', 'p1', '--tag', 'bug']);
+
+    expect(mock.exitCode).toBe(0);
+    expect(mock.stderr.text).toBe('');
+    expect(await showJson(primary, '1')).toMatchObject({ tags: ['bug', 'p1'] });
+  });
+
+  test('refuses a --tag value that is not a tag, and creates nothing', async () => {
+    const { primary } = await boardWithWorktree();
+
+    const mock = await runLif(primary, ['add', 'First', '--tag', 'ok', '--tag', 'a,b']);
+    const listed = await runLif(primary, ['list', '--all', '--format', 'json']);
+
+    expect(mock.exitCode).toBe(2);
+    expect(mock.stderr.text).toContain('A tag is 1 to 64 characters');
+    expect(JSON.parse(listed.stdout.text)).toEqual([]);
   });
 
   test('takes the body from the option, or from stdin with "-"', async () => {
@@ -64,6 +86,32 @@ describe('lif add', () => {
     expect(await showJson(primary, '1')).toMatchObject({ body: 'Inline.' });
     expect(await showJson(primary, '2')).toMatchObject({ body: 'Line one\nLine two\n' });
   });
+
+  test('creates the task in the initial state of the config as it is once the body on stdin has ended', async () => {
+    const { primary, root } = await boardWithWorktree();
+    const child = host.spawn(
+      process.execPath,
+      [join(import.meta.dir, 'main.ts'), 'add', 'Piped', '--body', '-'],
+      {
+        cwd: primary,
+        env: {
+          GIT_CEILING_DIRECTORIES: root,
+          GIT_CONFIG_GLOBAL: '/dev/null',
+          GIT_CONFIG_NOSYSTEM: '1',
+          PATH: host.env.PATH,
+        },
+        stdin: 'pipe',
+      },
+    );
+    // Long enough for the command to start and wait on its stdin.
+    await Bun.sleep(1000);
+    await editConfig(primary, (config) => config.replace('initial: todo', 'initial: doing'));
+    await child.stdin?.write('The body.');
+    await child.stdin?.end();
+
+    expect(await child.exited).toMatchObject({ code: 0, kind: 'exited' });
+    expect(await showJson(primary, '1')).toMatchObject({ body: 'The body.', state: 'doing' });
+  }, 20_000);
 
   test('refuses a body on stdin that is not UTF-8, and creates nothing', async () => {
     const { primary } = await boardWithWorktree();

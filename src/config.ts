@@ -7,6 +7,7 @@ import type { Document, YAMLError } from 'yaml';
 
 import type { Board } from './board';
 import { isPrefix, PREFIX_RULE } from './prefix';
+import { isTag, TAG_RULE } from './tag-rule';
 
 // Prefixes that YAML reads as something other than text unless quoted.
 const YAML_WORDS = new Set(['false', 'null', 'true']);
@@ -40,6 +41,7 @@ tags: {}
 export const KINDS = ['open', 'active', 'done', 'dropped'] as const;
 export type Kind = (typeof KINDS)[number];
 export type State = { readonly name: string; readonly kind: Kind; readonly means: string };
+export type KnownTag = { readonly name: string; readonly means: string };
 export type Config = {
   readonly prefix: string;
   /** The state a new task starts in. */
@@ -48,6 +50,8 @@ export type Config = {
   readonly states: ReadonlyMap<string, State>;
   /** The states a task may move to from each state. A state with no entry has no moves. */
   readonly moves: ReadonlyMap<string, readonly string[]>;
+  /** The known tags by name, in the order the file lists them. */
+  readonly tags: ReadonlyMap<string, KnownTag>;
 };
 export type ConfigFault = { readonly line: number; readonly message: string };
 
@@ -327,6 +331,34 @@ const readLifecycle = (source: Source, top: Entries) => {
   };
 };
 
+const readKnownTag = (source: Source, name: string, entry: Entry): KnownTag | undefined => {
+  if (!isTag(name)) {
+    report(source, entry.line, `${quoted(name)} is not a tag. ${TAG_RULE}`);
+  }
+  const subject = `Known tag ${quoted(name)}`;
+  const fields = entriesOf(source, entry.value, `${subject} must be a mapping with "means".`);
+  if (fields === undefined) {
+    return undefined;
+  }
+  refuseUnknownKeys(source, fields, ['means']);
+  const means = readMeans(source, subject, entry.line, fields);
+  return means === undefined ? undefined : { means, name };
+};
+
+/** The known tags. The key is optional, and a board without it knows none. */
+const readTags = (source: Source, top: Entries): ReadonlyMap<string, KnownTag> => {
+  const tags = new Map<string, KnownTag>();
+  const value = top.get('tags')?.value;
+  const expected = 'The value of "tags" must be a mapping from each known tag to its "means".';
+  for (const [name, entry] of (value && entriesOf(source, value, expected)) ?? []) {
+    const read = readKnownTag(source, name, entry);
+    if (read !== undefined) {
+      tags.set(name, read);
+    }
+  }
+  return tags;
+};
+
 /** The text of the key that starts at `offset`. */
 const keyAt = (document: Document, offset: number): string => {
   let found = '';
@@ -408,7 +440,11 @@ export const parseConfig = (
     return { faults: source.faults };
   }
   refuseUnknownKeys(source, top, ['prefix', 'lifecycle', 'groups', 'tags']);
-  const config = { prefix: readPrefix(source, top), ...readLifecycle(source, top) };
+  const config = {
+    prefix: readPrefix(source, top),
+    ...readLifecycle(source, top),
+    tags: readTags(source, top),
+  };
   return source.faults.length > 0
     ? { faults: source.faults.toSorted((a, b) => a.line - b.line) }
     : { config };
