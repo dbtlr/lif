@@ -20,7 +20,7 @@ describe('lif', () => {
 
     expect(bare.stdout.text).toBe(asked.stdout.text);
 
-    for (const name of ['init', 'add', 'show', 'list', 'edit']) {
+    for (const name of ['init', 'add', 'show', 'list', 'edit', 'move', 'note']) {
       expect(bare.stdout.text).toContain(name);
     }
 

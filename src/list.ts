@@ -31,7 +31,8 @@ const validKind: StandardSchemaV1<string, Kind> = {
 const statesOfKinds = (config: Config, kinds: readonly Kind[]): string[] =>
   [...config.states.values()].filter(({ kind }) => kinds.includes(kind)).map(({ name }) => name);
 
-const requireDefined = (config: Config, names: readonly string[]): void => {
+/** Refuses the first of `names` that the config does not define, naming the states it does. */
+export const requireDefined = (config: Config, names: readonly string[]): void => {
   const unknown = names.find((name) => !config.states.has(name));
   if (unknown !== undefined) {
     throw new UnknownStateError(

@@ -15,6 +15,53 @@ describe('lif show', () => {
     );
   });
 
+  test('prints the log after the record, oldest first', async () => {
+    const { primary } = await boardWithWorktree();
+    await runLif(primary, ['add', 'Work']);
+    await runLif(primary, ['note', '1', 'First line\nSecond line']);
+    await runLif(primary, ['move', '1', 'doing']);
+    await runLif(primary, ['move', '1', 'review', '--note', 'Ready for a check.']);
+
+    const mock = await runLif(primary, ['show', '1']);
+    const json = await runLif(primary, ['show', '1', '--format', 'json']);
+
+    const at = String.raw`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z`;
+
+    expect(mock.stdout.text).toMatch(
+      new RegExp(
+        `\nbody *\n\nlog\n  ${at}\n    First line\n    Second line\n  ${at}  todo -> doing\n  ${at}  doing -> review\n    Ready for a check\\.\n$`,
+      ),
+    );
+    expect(JSON.parse(json.stdout.text).log).toEqual([
+      { at: expect.any(String), from: null, note: 'First line\nSecond line', to: null },
+      { at: expect.any(String), from: 'todo', note: null, to: 'doing' },
+      { at: expect.any(String), from: 'doing', note: 'Ready for a check.', to: 'review' },
+    ]);
+  });
+
+  test('escapes the control characters of a note', async () => {
+    const { primary } = await boardWithWorktree();
+    await runLif(primary, ['add', 'Work']);
+    await runLif(primary, ['note', '1', 'red \u001B[31m and \u202E reversed']);
+
+    const mock = await runLif(primary, ['show', '1'], {
+      terminal: { columns: 80, keys: [], rows: 24 },
+    });
+
+    expect(mock.stdout.text).toContain(String.raw`red \u001b[31m and \u202e reversed`);
+  });
+
+  test('prints no log section for a task with no entries', async () => {
+    const { primary } = await boardWithWorktree();
+    await runLif(primary, ['add', 'Work']);
+
+    const mock = await runLif(primary, ['show', '1']);
+    const json = await runLif(primary, ['show', '1', '--format', 'json']);
+
+    expect(mock.stdout.text).not.toContain('log');
+    expect(JSON.parse(json.stdout.text).log).toEqual([]);
+  });
+
   test('reads a task from any worktree, whichever added it', async () => {
     const { linked, primary } = await boardWithWorktree();
     await runLif(linked, ['add', 'From the worktree']);

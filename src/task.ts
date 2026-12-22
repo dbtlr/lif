@@ -19,6 +19,19 @@ export type Task = {
   readonly createdAt: string;
 };
 
+/** One entry of a task's log: a note, a move, or both. */
+export type LogEntry = {
+  /** UTC, in ISO 8601. */
+  readonly at: string;
+  /** The states of a move. Both are `null` for a note alone. */
+  readonly from: string | null;
+  readonly to: string | null;
+  readonly note: string | null;
+};
+
+/** A task with its log, oldest entry first. */
+export type LoggedTask = Task & { readonly log: readonly LogEntry[] };
+
 export class UnknownTaskError extends FatalError {
   static override readonly code: string = 'unknown-task';
   override name = 'UnknownTaskError';
@@ -94,6 +107,27 @@ export const taskRecord: View<Task> = {
   render: (task, context) => {
     const { body, createdAt: created, id, title } = task;
     return layout.row({ body, created, id, state: task, title }, 0, context);
+  },
+};
+
+const logEntry = ({ at, from, note, to }: LogEntry, context: ViewContext): string[] => {
+  const move =
+    from === null || to === null
+      ? ''
+      : `  ${printedLine(from, context)} -> ${printedLine(to, context)}`;
+  const lines = note?.split(/\r\n|[\n\r]/) ?? [];
+  return [`  ${at}${move}`, ...lines.map((line) => `    ${printedLine(line, context)}`)];
+};
+
+/** One task as a record, followed by its log when it has one. */
+export const loggedTaskRecord: View<LoggedTask> = {
+  render: (task, context) => {
+    const record = taskRecord.render(task, context);
+    if (task.log.length === 0) {
+      return record;
+    }
+    const entries = task.log.flatMap((entry) => logEntry(entry, context));
+    return `${record}\nlog\n${entries.join('\n')}\n`;
   },
 };
 
