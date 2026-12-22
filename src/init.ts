@@ -5,8 +5,11 @@ import { Command, FatalError } from '@loomcli/core';
 import { text } from '@loomcli/prompts';
 
 import { resolveBoard } from './board';
+import type { Board } from './board';
 import { defaultConfig } from './config';
 import { prefixFrom, validPrefix } from './prefix';
+import { offerRelocation, shownPath } from './store';
+import type { BoardContext } from './store';
 
 const exists = async (path: string): Promise<boolean> => {
   try {
@@ -49,6 +52,18 @@ const replace = async (file: string, content: string): Promise<void> => {
   }
 };
 
+/** Offers to relocate a left-behind database, and says what became of it. */
+const relocate = async (board: Board, context: BoardContext): Promise<void> => {
+  const outcome = await offerRelocation(board, context);
+  await context.out.print(
+    {
+      'already-relocated': `The board's database is already relocated to ${shownPath(board.databaseHome, context)}`,
+      left: `Left the board's database at ${shownPath(board.database, context)}. Run \`lif init\` again to relocate it.`,
+      relocated: `Relocated the board's database to ${shownPath(board.databaseHome, context)}`,
+    }[outcome],
+  );
+};
+
 export const init = new Command('init', { description: 'Create the board for this project.' })
   .option('prefix', {
     description: 'The start of every task ID. The default comes from the folder name.',
@@ -62,7 +77,9 @@ export const init = new Command('init', { description: 'Create the board for thi
     const alreadyExists = `A board already exists at ${style.escape(board.directory)}. Nothing changed.`;
     // A board directory without a config is left by an `init` that failed, so it is completed.
     if (await exists(config)) {
-      await out.print(alreadyExists);
+      await (board.database === board.databaseHome
+        ? out.print(alreadyExists)
+        : relocate(board, context));
       return;
     }
     const offered = prefixFrom(basename(dirname(board.directory)));

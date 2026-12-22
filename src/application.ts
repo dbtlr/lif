@@ -4,13 +4,21 @@ import { help } from '@loomcli/plugins/help';
 import { helpPage } from '@loomcli/plugins/help/views';
 import { interaction } from '@loomcli/plugins/interaction';
 
+import { add } from './add';
+import { edit } from './edit';
 import { init } from './init';
+import { list } from './list';
+import { show } from './show';
 
 export const lif = new Application('lif', {
   description: 'A lightweight local task management tool built for agents.',
   plugins: [help(), format(), interaction()],
 })
   .command(init)
+  .command(add)
+  .command(show)
+  .command(list)
+  .command(edit)
   .action(({ command, graph, out }) =>
     out.render({ command, graph, variant: 'extended' }, helpPage),
   );

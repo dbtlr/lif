@@ -19,7 +19,11 @@ describe('lif', () => {
     await lif.run({ process: asked });
 
     expect(bare.stdout.text).toBe(asked.stdout.text);
-    expect(bare.stdout.text).toContain('init');
+
+    for (const name of ['init', 'add', 'show', 'list', 'edit']) {
+      expect(bare.stdout.text).toContain(name);
+    }
+
     expect(bare.exitCode).toBe(0);
   });
 });

@@ -3,7 +3,16 @@ import { lstat, mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/pro
 import { join } from 'node:path';
 
 import { lif } from './application';
-import { mockIn, repositoryWithWorktree, runGit, snapshot, temporaryDirectory } from './testing';
+import {
+  boardLeftBehind,
+  mockIn,
+  onTerminal,
+  repositoryWithWorktree,
+  runGit,
+  runLif,
+  snapshot,
+  temporaryDirectory,
+} from './testing';
 
 const DEFAULT_CONFIG = `# lif board config. Edit the lifecycle, group levels, and known tags for this project.
 prefix: demo
@@ -146,6 +155,53 @@ describe('a second lif init', () => {
       `A board already exists at ${join(primary, '.lif')}. Nothing changed.\n`,
     );
     expect(await snapshot(root)).toEqual(before);
+  });
+});
+
+describe('lif init where the database is left behind', () => {
+  test('relocates it off a terminal, for every checkout of the clone', async () => {
+    const { from, marker, root, to } = await boardLeftBehind();
+    await writeFile(marker, '');
+
+    const mock = await init(root);
+
+    expect(mock.exitCode).toBe(0);
+    expect(mock.stdout.text).toBe(`Relocated the board's database to ${to}\n`);
+    await expect(lstat(from)).rejects.toThrow();
+    await expect(lstat(marker)).rejects.toThrow();
+
+    await runGit(root, 'commit', '-q', '--allow-empty', '-m', 'init');
+    const linked = join(await temporaryDirectory(), 'linked');
+    await runGit(root, 'worktree', 'add', '-q', linked);
+    const listings = await Promise.all([root, linked].map((cwd) => runLif(cwd, ['list'])));
+
+    for (const listed of listings) {
+      expect(listed.stdout.text).toContain('Made outside git');
+      expect(listed.stderr.text).toBe('');
+    }
+  });
+
+  test('asks at a terminal, even after a no, and relocates on yes', async () => {
+    const { marker, root, to } = await boardLeftBehind();
+    await writeFile(marker, '');
+
+    const mock = await runLif(root, ['init'], onTerminal('\r'));
+
+    expect(mock.stderr.text).toContain('Relocate the database now?');
+    expect(mock.stdout.text).toContain(`Relocated the board's database to ${to}`);
+    expect((await lstat(to)).isFile()).toBe(true);
+    await expect(lstat(marker)).rejects.toThrow();
+  });
+
+  test('leaves it on no, and says so', async () => {
+    const { from, marker, root, to } = await boardLeftBehind();
+
+    const mock = await runLif(root, ['init'], onTerminal('n\r'));
+
+    expect(mock.exitCode).toBe(0);
+    expect(mock.stdout.text).toContain(`Left the board's database at ${from}`);
+    expect((await lstat(marker)).isFile()).toBe(true);
+    await expect(lstat(to)).rejects.toThrow();
   });
 });
 

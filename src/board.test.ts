@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { Application } from '@loomcli/core';
@@ -11,14 +11,29 @@ import { mockIn, repositoryWithWorktree, runGit, temporaryDirectory } from './te
 const resolveIn = async (cwd: string, env: Record<string, string> = {}) => {
   const probe = new Application('probe', { description: 'Runs the resolver.' }).action(
     async ({ host, out }) => {
-      const { directory, exists } = await resolveBoard(host);
-      await out.print(JSON.stringify({ directory, exists }));
+      await out.print(JSON.stringify(await resolveBoard(host)));
     },
   );
   const mock = mockIn(cwd, { env });
   await probe.run({ process: mock });
   return mock.exitCode === 0 ? JSON.parse(mock.stdout.text) : mock.stderr.text;
 };
+
+/** What a repository whose primary checkout is `primary` resolves to before it has a board. */
+const inRepository = (primary: string) => ({
+  database: join(primary, '.git', 'lif', 'lif.db'),
+  databaseHome: join(primary, '.git', 'lif', 'lif.db'),
+  directory: join(primary, '.lif'),
+  exists: false,
+});
+
+/** Outside git, the board directory holds the database too. */
+const beside = (root: string, exists: boolean) => ({
+  database: join(root, '.lif', 'lif.db'),
+  databaseHome: join(root, '.lif', 'lif.db'),
+  directory: join(root, '.lif'),
+  exists,
+});
 
 const subdirectory = async (parent: string): Promise<string> => {
   const directory = join(parent, 'a', 'b');
@@ -27,21 +42,43 @@ const subdirectory = async (parent: string): Promise<string> => {
 };
 
 describe('the resolver', () => {
-  test('finds the board in the primary checkout from every worktree and subdirectory', async () => {
+  test('finds the same config and database from every worktree and subdirectory', async () => {
     const { linked, primary } = await repositoryWithWorktree();
     const places = [primary, await subdirectory(primary), linked, await subdirectory(linked)];
     const directory = join(primary, '.lif');
+    const database = join(primary, '.git', 'lif', 'lif.db');
 
     const before = await Promise.all(places.map((place) => resolveIn(place)));
 
-    expect(before).toEqual(places.map(() => ({ directory, exists: false })));
+    expect(before).toEqual(
+      places.map(() => ({ database, databaseHome: database, directory, exists: false })),
+    );
 
     await mkdir(directory);
     // A stray board in a linked worktree is not the clone's board.
     await mkdir(join(linked, '.lif'));
     const after = await Promise.all(places.map((place) => resolveIn(place)));
 
-    expect(after).toEqual(places.map(() => ({ directory, exists: true })));
+    expect(after).toEqual(
+      places.map(() => ({ database, databaseHome: database, directory, exists: true })),
+    );
+  });
+
+  test('uses a database left in the board directory until one is where it belongs', async () => {
+    const root = await temporaryDirectory();
+    const directory = join(root, '.lif');
+    await mkdir(directory);
+    await writeFile(join(directory, 'lif.db'), '');
+    await runGit(root, 'init', '-q');
+    const left = join(directory, 'lif.db');
+    const home = join(root, '.git', 'lif', 'lif.db');
+
+    expect(await resolveIn(root)).toMatchObject({ database: left, databaseHome: home });
+
+    await mkdir(join(root, '.git', 'lif'));
+    await writeFile(home, '');
+
+    expect(await resolveIn(root)).toMatchObject({ database: home, databaseHome: home });
   });
 
   test('ignores the git variables that a git hook sets', async () => {
@@ -49,7 +86,7 @@ describe('the resolver', () => {
 
     const answer = await resolveIn(await subdirectory(primary), { GIT_DIR: join(primary, '.git') });
 
-    expect(answer).toEqual({ directory: join(primary, '.lif'), exists: false });
+    expect(answer).toEqual(inRepository(primary));
   });
 
   test('finds the primary checkout from inside the git directory', async () => {
@@ -57,7 +94,7 @@ describe('the resolver', () => {
 
     const answer = await resolveIn(join(primary, '.git'));
 
-    expect(answer).toEqual({ directory: join(primary, '.lif'), exists: false });
+    expect(answer).toEqual(inRepository(primary));
   });
 
   test('keeps a submodule board in the submodule, from its worktrees too', async () => {
@@ -77,7 +114,12 @@ describe('the resolver', () => {
     const submodule = join(parent, 'sub');
     const linked = join(root, 'sub-linked');
     await runGit(submodule, 'worktree', 'add', '-q', linked);
-    const expected = { directory: join(submodule, '.lif'), exists: false };
+    const expected = {
+      database: join(parent, '.git', 'modules', 'sub', 'lif', 'lif.db'),
+      databaseHome: join(parent, '.git', 'modules', 'sub', 'lif', 'lif.db'),
+      directory: join(submodule, '.lif'),
+      exists: false,
+    };
 
     expect(await resolveIn(submodule)).toEqual(expected);
     expect(await resolveIn(linked)).toEqual(expected);
@@ -91,7 +133,12 @@ describe('the resolver', () => {
     await runGit(primary, 'commit', '-q', '--allow-empty', '-m', 'init');
     await runGit(primary, 'worktree', 'add', '-q', linked);
 
-    expect(await resolveIn(primary)).toEqual({ directory: join(primary, '.lif'), exists: false });
+    expect(await resolveIn(primary)).toEqual({
+      database: join(root, 'store', 'lif', 'lif.db'),
+      databaseHome: join(root, 'store', 'lif', 'lif.db'),
+      directory: join(primary, '.lif'),
+      exists: false,
+    });
     expect(await resolveIn(linked)).toContain('no primary checkout');
   });
 
@@ -111,15 +158,15 @@ describe('the resolver', () => {
     const inner = join(root, 'inner');
     const deep = await subdirectory(inner);
 
-    expect(await resolveIn(deep)).toEqual({ directory: join(deep, '.lif'), exists: false });
+    expect(await resolveIn(deep)).toEqual(beside(deep, false));
 
     await mkdir(join(root, '.lif'));
 
-    expect(await resolveIn(deep)).toEqual({ directory: join(root, '.lif'), exists: true });
+    expect(await resolveIn(deep)).toEqual(beside(root, true));
 
     await mkdir(join(inner, '.lif'));
 
-    expect(await resolveIn(deep)).toEqual({ directory: join(inner, '.lif'), exists: true });
+    expect(await resolveIn(deep)).toEqual(beside(inner, true));
   });
 });
 

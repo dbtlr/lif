@@ -1,0 +1,337 @@
+import { Database } from 'bun:sqlite';
+import { describe, expect, test } from 'bun:test';
+import { chmod, copyFile, link, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+
+import type { Board } from './board';
+import { openStore, relocateDatabase, write } from './store';
+import { boardLeftBehind, onTerminal, runLif, snapshot, temporaryDirectory } from './testing';
+
+const boardIn = async (): Promise<Board> => {
+  const root = await temporaryDirectory();
+  const directory = join(root, '.lif');
+  await mkdir(directory);
+  const database = join(root, 'store', 'lif.db');
+  return { database, databaseHome: database, directory, exists: true };
+};
+
+const versionOf = (path: string): number => {
+  const database = new Database(path);
+  const row = database.query<{ user_version: number }, []>('PRAGMA user_version').get();
+  database.close();
+  return row?.user_version ?? 0;
+};
+
+describe('the store', () => {
+  test('creates the database and its folder, at the version of the last migration', async () => {
+    const board = await boardIn();
+
+    const database = await openStore(board);
+    database.close();
+
+    expect(versionOf(board.database)).toBe(1);
+  });
+
+  test('changes nothing when it opens a database again', async () => {
+    const board = await boardIn();
+    const first = await openStore(board);
+    first.close();
+    // SQLite's shared-memory file changes on every open, so only the database is compared.
+    const databaseFile = async () => {
+      const files = await snapshot(dirname(board.database));
+      return files.filter((file) => file.startsWith('lif.db '));
+    };
+    const before = await databaseFile();
+
+    const second = await openStore(board);
+    second.close();
+
+    expect(before).toHaveLength(1);
+    expect(await databaseFile()).toEqual(before);
+  });
+
+  test('refuses a database that a newer lif wrote', async () => {
+    const board = await boardIn();
+    await mkdir(dirname(board.database));
+    const database = new Database(board.database, { create: true });
+    database.run('PRAGMA user_version = 99');
+    database.close();
+
+    await expect(openStore(board)).rejects.toThrow('written by a newer lif');
+    expect(versionOf(board.database)).toBe(99);
+  });
+
+  test('names the path when the database folder cannot be written', async () => {
+    const board = await boardIn();
+    const folder = dirname(board.database);
+    await mkdir(folder);
+    await chmod(folder, 0o500);
+
+    try {
+      await expect(openStore(board)).rejects.toThrow(board.database);
+      await expect(openStore(board)).rejects.toThrow(`Let lif write the folder ${folder}`);
+    } finally {
+      await chmod(folder, 0o700);
+    }
+  });
+
+  test('names the path when the database folder cannot be made', async () => {
+    const board = await boardIn();
+    const parent = dirname(dirname(board.database));
+    await chmod(parent, 0o500);
+
+    try {
+      await expect(openStore(board)).rejects.toThrow(board.database);
+    } finally {
+      await chmod(parent, 0o700);
+    }
+  });
+
+  test('names the path when a write fails', async () => {
+    const root = await temporaryDirectory();
+    await runLif(root, ['init', '--prefix', 'lif']);
+    await runLif(root, ['add', 'First']);
+    const file = join(root, '.lif', 'lif.db');
+    await chmod(file, 0o400);
+
+    const mock = await runLif(root, ['add', 'Second']);
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stderr.text).toContain(file);
+    expect(mock.stderr.text).not.toContain('Something went wrong');
+  });
+});
+
+const titles = async (cwd: string): Promise<string[]> => {
+  const mock = await runLif(cwd, ['list', '--format', 'json']);
+  return JSON.parse(mock.stdout.text).map((task: { title: string }) => task.title);
+};
+
+/** The `Board` of a left-behind database, as the resolver answers it. */
+const leftBehind = ({ from, root, to }: { from: string; root: string; to: string }): Board => ({
+  database: from,
+  databaseHome: to,
+  directory: join(root, '.lif'),
+  exists: true,
+});
+
+const databaseFiles = async (folder: string): Promise<string[]> => {
+  const names = await readdir(folder);
+  return names.filter((name) => name.startsWith('lif.db')).toSorted();
+};
+
+describe('a database left behind, off a terminal', () => {
+  test('stays in use, with a warning on stderr that names it and lif init', async () => {
+    const { from, root, to } = await boardLeftBehind();
+
+    const listed = await runLif(root, ['list', '--format', 'json']);
+
+    expect(listed.exitCode).toBe(0);
+    expect(JSON.parse(listed.stdout.text)).toMatchObject([{ title: 'Made outside git' }]);
+    expect(listed.stderr.text).toContain(from);
+    expect(listed.stderr.text).toContain('`lif init`');
+    await expect(readdir(dirname(to))).rejects.toThrow();
+
+    await runLif(root, ['add', 'Second']);
+
+    expect(await titles(root)).toEqual(['Made outside git', 'Second']);
+    await expect(readdir(dirname(to))).rejects.toThrow();
+  });
+
+  test('says what relocates it when it cannot be written', async () => {
+    const { from, root } = await boardLeftBehind();
+    await chmod(from, 0o400);
+
+    const mock = await runLif(root, ['add', 'Second']);
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stderr.text).toContain('still in the primary checkout');
+    expect(mock.stderr.text).toContain('`lif init`');
+    expect(mock.stderr.text).not.toContain('Something went wrong');
+  });
+
+  test('is not used when a database is also where it belongs', async () => {
+    const { root, to } = await boardLeftBehind();
+    await mkdir(dirname(to));
+    await writeFile(to, '');
+
+    const listed = await runLif(root, ['list', '--format', 'json']);
+
+    expect(listed.stderr.text).toBe('');
+    expect(JSON.parse(listed.stdout.text)).toEqual([]);
+  });
+});
+
+describe('a database left behind, at a terminal', () => {
+  test('is relocated on yes, the default, and the command then runs', async () => {
+    const { from, marker, root, to } = await boardLeftBehind();
+
+    const mock = await runLif(root, ['list'], onTerminal('\r'));
+
+    expect(mock.exitCode).toBe(0);
+    expect(mock.stderr.text).toContain('Relocate the database now?');
+    expect(mock.stderr.text).toContain(from);
+    expect(mock.stdout.text).toContain('Made outside git');
+    expect(await databaseFiles(dirname(to))).toContain('lif.db');
+    expect(await databaseFiles(dirname(from))).toEqual([]);
+    await expect(readFile(marker)).rejects.toThrow();
+  });
+
+  test('is left on no, and lif neither asks nor warns again', async () => {
+    const { marker, root, to } = await boardLeftBehind();
+
+    const first = await runLif(root, ['list'], onTerminal('n\r'));
+
+    expect(first.exitCode).toBe(0);
+    expect(first.stdout.text).toContain('Made outside git');
+    expect(first.stderr.text).toContain('will not ask again');
+    expect(await readFile(marker, 'utf8')).toBe('');
+    await expect(readdir(dirname(to))).rejects.toThrow();
+
+    const second = await runLif(root, ['list'], onTerminal());
+    const third = await runLif(root, ['list']);
+
+    expect(second.stderr.text).toBe('');
+    expect(second.stdout.text).toContain('Made outside git');
+    expect(third.stderr.text).toBe('');
+  });
+});
+
+describe('relocating a database', () => {
+  test('keeps every task, their numbers, and the next number', async () => {
+    const { root } = await boardLeftBehind();
+    await runLif(root, ['add', 'Second']);
+    const before = await runLif(root, ['list', '--format', 'json']);
+
+    await runLif(root, ['init']);
+    const after = await runLif(root, ['list', '--format', 'json']);
+    const added = await runLif(root, ['add', 'Third']);
+
+    expect(after.stdout.text).toBe(before.stdout.text);
+    expect(added.stdout.text).toBe('Created lif-3\n');
+  });
+
+  test('retires the old database, so an earlier connection cannot write it', async () => {
+    const paths = await boardLeftBehind();
+    // Another name for the old file, to read what relocating left in it.
+    const kept = join(paths.root, 'kept.db');
+    await link(paths.from, kept);
+    // Opened before, and not read: a connection that has read blocks the relocation.
+    const earlier = new Database(paths.from);
+
+    try {
+      await relocateDatabase(leftBehind(paths));
+
+      expect(() =>
+        earlier.run(
+          "INSERT INTO task (title, state, position, created_at) VALUES ('Lost', 'todo', 9, '')",
+        ),
+      ).toThrow();
+    } finally {
+      earlier.close();
+    }
+
+    expect(versionOf(kept)).toBe(2_147_483_647);
+
+    const retired = new Database(kept);
+
+    expect(retired.query("SELECT name FROM sqlite_schema WHERE name = 'task'").all()).toEqual([]);
+
+    retired.close();
+
+    expect(await titles(paths.root)).toEqual(['Made outside git']);
+  });
+
+  test('gives up on a database that another connection is using, and leaves it', async () => {
+    const paths = await boardLeftBehind();
+    const user = new Database(paths.from);
+    user.query('SELECT * FROM task').all();
+
+    try {
+      await expect(relocateDatabase(leftBehind(paths))).rejects.toThrow(paths.to);
+    } finally {
+      user.close();
+    }
+
+    expect(await titles(paths.root)).toEqual(['Made outside git']);
+    expect(await databaseFiles(dirname(paths.to))).toEqual([]);
+  }, 15_000);
+
+  test('refuses a write to the old database once one is where it belongs', async () => {
+    const paths = await boardLeftBehind();
+    const waiting = await openStore(leftBehind(paths));
+    // A relocation that was killed after it put the copy in place and before it retired the old
+    // database.
+    await mkdir(dirname(paths.to));
+    await copyFile(paths.from, paths.to);
+
+    try {
+      expect(() =>
+        write(waiting, () =>
+          waiting.run(
+            "INSERT INTO task (title, state, position, created_at) VALUES ('Lost', 'todo', 9, '')",
+          ),
+        ),
+      ).toThrow('was relocated while this command ran');
+      expect(waiting.query('SELECT title FROM task').all()).toEqual([
+        { title: 'Made outside git' },
+      ]);
+    } finally {
+      waiting.close();
+    }
+  });
+
+  test('copies nothing over a database that is already relocated', async () => {
+    const paths = await boardLeftBehind();
+    await mkdir(dirname(paths.to));
+    await writeFile(paths.to, 'another run');
+
+    expect(await relocateDatabase(leftBehind(paths))).toBe('already-relocated');
+
+    expect(await readFile(paths.to, 'utf8')).toBe('another run');
+    expect(versionOf(paths.from)).toBe(1);
+  });
+
+  test('answers that it is already relocated when the old database is gone', async () => {
+    const paths = await boardLeftBehind();
+    await relocateDatabase(leftBehind(paths));
+
+    expect(await relocateDatabase(leftBehind(paths))).toBe('already-relocated');
+    await expect(openStore(leftBehind(paths))).rejects.toThrow('relocated while this command ran');
+    expect(await databaseFiles(dirname(paths.from))).toEqual([]);
+  });
+
+  test('refuses a retired database, saying to run the command again', async () => {
+    const board = await boardIn();
+    await mkdir(dirname(board.database));
+    const database = new Database(board.database, { create: true });
+    database.run('PRAGMA user_version = 2147483647');
+    database.close();
+
+    await expect(openStore(board)).rejects.toThrow('relocated while this command ran');
+  });
+
+  test.each(['made', 'written'])(
+    'leaves the database usable when the new folder cannot be %s',
+    async (what) => {
+      const paths = await boardLeftBehind();
+      if (what === 'written') {
+        await mkdir(dirname(paths.to));
+      }
+      const locked = what === 'written' ? dirname(paths.to) : join(paths.root, '.git');
+      await chmod(locked, 0o500);
+
+      try {
+        const failed = relocateDatabase(leftBehind(paths));
+
+        await expect(failed).rejects.toThrow(paths.from);
+        await expect(relocateDatabase(leftBehind(paths))).rejects.toThrow(paths.to);
+      } finally {
+        await chmod(locked, 0o700);
+      }
+
+      expect(versionOf(paths.from)).toBe(1);
+      expect(await titles(paths.root)).toEqual(['Made outside git']);
+    },
+  );
+});

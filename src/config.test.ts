@@ -288,7 +288,8 @@ const boardWith = async (text?: string) => {
   if (text !== undefined) {
     await writeFile(file, text);
   }
-  return { board: { directory, exists: true }, file };
+  const database = join(directory, 'lif.db');
+  return { board: { database, databaseHome: database, directory, exists: true }, file };
 };
 
 const failureOf = async (promise: Promise<unknown>): Promise<ConfigError> => {
