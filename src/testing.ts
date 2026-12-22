@@ -1,8 +1,10 @@
-import { mkdtemp, readdir, readFile, realpath, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 
 import { processHandle } from '@loomcli/core';
 import { mockProcess } from '@loomcli/testing';
+
+import { lif } from './application';
 
 const host = processHandle();
 
@@ -100,4 +102,46 @@ export const snapshot = async (directory: string): Promise<string[]> => {
       }),
   );
   return files.toSorted();
+};
+
+/** Runs lif in `cwd` with `argv`, and answers the mock that recorded the run. */
+export const runLif = async (
+  cwd: string,
+  argv: string[],
+  fields: Parameters<typeof mockProcess>[0] = {},
+) => {
+  const mock = mockIn(cwd, { ...fields, argv });
+  await lif.run({ process: mock });
+  return mock;
+};
+
+/** A repository with a linked worktree and a board whose ID prefix is `lif`. */
+export const boardWithWorktree = async () => {
+  const checkouts = await repositoryWithWorktree();
+  await runLif(checkouts.primary, ['init', '--prefix', 'lif']);
+  return checkouts;
+};
+
+/**
+ * A board with one task, made outside git in a folder that then became a repository, so its
+ * database is left behind in `.lif/`.
+ */
+export const boardLeftBehind = async () => {
+  const root = await temporaryDirectory();
+  await runLif(root, ['init', '--prefix', 'lif']);
+  await runLif(root, ['add', 'Made outside git']);
+  await runGit(root, 'init', '-q');
+  const from = join(root, '.lif', 'lif.db');
+  const to = join(root, '.git', 'lif', 'lif.db');
+  return { from, marker: join(root, '.lif', 'keep-database-here'), root, to };
+};
+
+/** A terminal to run lif on, wide enough that no path wraps, where `keys` answer its questions. */
+export const onTerminal = (...keys: string[]) => ({ terminal: { columns: 200, keys, rows: 24 } });
+
+/** Rewrites the config of the board in `root`. */
+export const editConfig = async (root: string, change: (text: string) => string): Promise<void> => {
+  const file = join(root, '.lif', 'config.yaml');
+  const text = await readFile(file, 'utf8');
+  await writeFile(file, change(text));
 };

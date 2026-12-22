@@ -5,6 +5,7 @@ import { FatalError } from '@loomcli/core';
 import type { Host } from '@loomcli/core';
 
 const BOARD_DIRECTORY = '.lif';
+const DATABASE_FILE = 'lif.db';
 
 /** What the resolver reads from a run. */
 export type BoardHost = Pick<Host, 'cwd' | 'env' | 'spawn'>;
@@ -13,6 +14,13 @@ export type Board = {
   /** The board directory, or where it would be. */
   readonly directory: string;
   readonly exists: boolean;
+  /** The database file that commands use, which may not be there yet. */
+  readonly database: string;
+  /**
+   * Where the database belongs. `database` differs from it while the database is left behind: in
+   * the board directory, by a board made before its folder was a repository.
+   */
+  readonly databaseHome: string;
 };
 
 export class NoBoardError extends FatalError {
@@ -78,7 +86,7 @@ const listedPrimaryCheckout = async (
     : undefined;
 };
 
-/** The primary checkout, or `undefined` outside git. */
+/** The primary checkout and the shared git directory, or `undefined` outside git. */
 const repository = async (host: BoardHost) => {
   const found = await git(host, [
     'rev-parse',
@@ -108,13 +116,22 @@ const repository = async (host: BoardHost) => {
       `The repository at ${gitDirectory} has no primary checkout that git can name, so there is nowhere for the board. Run lif from a primary checkout.`,
     );
   }
-  return primaryCheckout;
+  return { gitDirectory, primaryCheckout };
 };
 
 const isDirectory = async (path: string): Promise<boolean> => {
   try {
     const found = await stat(path);
     return found.isDirectory();
+  } catch {
+    return false;
+  }
+};
+
+const isFile = async (path: string): Promise<boolean> => {
+  try {
+    const found = await stat(path);
+    return found.isFile();
   } catch {
     return false;
   }
@@ -131,9 +148,16 @@ const boardAbove = async (start: string): Promise<string | undefined> => {
 
 /** The one way to find the board. Every command that reads or writes it starts here. */
 export const resolveBoard = async (host: BoardHost): Promise<Board> => {
-  const root = (await repository(host)) ?? (await boardAbove(host.cwd)) ?? host.cwd;
+  const found = await repository(host);
+  const root = found?.primaryCheckout ?? (await boardAbove(host.cwd)) ?? host.cwd;
   const directory = join(root, BOARD_DIRECTORY);
-  return { directory, exists: await isDirectory(directory) };
+  // A sandboxed agent in a linked worktree can write the shared git directory, and not the
+  // primary checkout.
+  const beside = join(directory, DATABASE_FILE);
+  const databaseHome = found ? join(found.gitDirectory, 'lif', DATABASE_FILE) : beside;
+  const leftBehind = found !== undefined && !(await isFile(databaseHome)) && (await isFile(beside));
+  const database = leftBehind ? beside : databaseHome;
+  return { database, databaseHome, directory, exists: await isDirectory(directory) };
 };
 
 /** The board, for a command that cannot work without one. */

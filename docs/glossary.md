@@ -9,8 +9,12 @@ The tasks, groups, and direction of one project, together with the config that g
 _Avoid_: project, workspace, database
 
 **Primary checkout**:
-The checkout a clone was created with, as opposed to a worktree added to it later. The board lives there.
+The checkout a clone was created with, as opposed to a worktree added to it later. The board's config lives there, in `.lif/`.
 _Avoid_: main worktree, root checkout
+
+**Shared git directory**:
+The git directory that every worktree of a clone uses. The board's database lives there, in `lif/`.
+_Avoid_: common dir, git folder
 
 **Config**:
 The file in which a project defines its ID prefix, lifecycle, group levels, and known tags.

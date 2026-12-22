@@ -4,9 +4,17 @@ Start with the [principles](principles.md). These constraints are the rules that
 
 ## The board
 
-**One resolver finds the board.** Every command reaches the board through one resolver. From any worktree of a clone, the resolver finds the board in the primary checkout. Outside git, it finds the nearest `.lif/` at or above the working directory. Nothing else opens `.lif/`, the directory that holds the board, relative to the current directory.
+**One resolver finds the board.** Every command reaches the board through one resolver. From any worktree of a clone, the resolver finds the config in `.lif/` in the primary checkout and the database in `lif/` under the shared git directory, or in `.lif/` while it is left there, as the third rule here states. Outside git, it finds the nearest `.lif/` at or above the working directory, which holds both. Nothing else opens `.lif/` relative to the current directory, and nothing else builds the path of the database.
 
-A second lookup would give a worktree its own empty board, and two agents in one clone would stop seeing each other's work. `src/board.test.ts` proves that the resolver finds the primary checkout's board from its worktrees and subdirectories.
+A second lookup would give a worktree its own empty board, and two agents in one clone would stop seeing each other's work. `src/board.test.ts` proves that the resolver finds the same config and the same database from the primary checkout, its worktrees, and its subdirectories.
+
+**The database lives outside the primary checkout.** A sandboxed agent in a linked worktree cannot write the primary checkout. The Claude Code sandbox lets that agent write the shared git directory. A sandbox that allows no write outside the worktree, such as the Codex workspace sandbox, must be granted the folder that holds the database, wherever that folder is. So the database, which every command that records or changes a task writes, belongs under the shared git directory. The config, which a person edits, stays in the primary checkout.
+
+A database in `.lif/` would stop every sandboxed agent in a linked worktree from recording its work.
+
+**A database left in the board directory stays in use.** A board made before its folder was a git repository has its database in `.lif/`. The resolver names that file as the database until it is relocated, and names where it belongs. lif starts no second database while that file is there.
+
+An empty database under the shared git directory would hide every task the board already holds.
 
 ## The lifecycle
 
