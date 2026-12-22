@@ -1,4 +1,3 @@
-import { afterEach } from 'bun:test';
 import { mkdtemp, readdir, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 
@@ -56,11 +55,16 @@ export const runGit = async (cwd: string, ...args: string[]): Promise<string> =>
 };
 
 const temporary: string[] = [];
-afterEach(async () => {
+
+/**
+ * Removes every temporary directory made since the last call. `src/testing.preload.ts` runs it
+ * after each test in every file.
+ */
+export const removeTemporaryDirectories = async (): Promise<void> => {
   await Promise.all(
     temporary.splice(0).map((directory) => rm(directory, { force: true, recursive: true })),
   );
-});
+};
 
 /** A new temporary directory by its real path, removed when the test ends. */
 export const temporaryDirectory = async (): Promise<string> => {

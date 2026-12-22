@@ -1,0 +1,3 @@
+[test]
+# Registers the hooks every test file needs.
+preload = ["./src/testing.preload.ts"]
