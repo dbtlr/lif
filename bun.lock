@@ -8,6 +8,7 @@
         "@loomcli/core": "0.21.0",
         "@loomcli/plugins": "0.21.0",
         "@loomcli/prompts": "0.21.0",
+        "yaml": "2.9.1",
       },
       "devDependencies": {
         "@loomcli/eslint-plugin": "0.21.0",

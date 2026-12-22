@@ -2,14 +2,17 @@ import type { StandardSchemaV1 } from '@loomcli/core';
 
 const PREFIX = /^[a-z][a-z0-9]{0,9}$/;
 
-const RULE =
+export const PREFIX_RULE =
   'A prefix is 1 to 10 characters, lowercase letters and digits, starting with a letter.';
+
+/** Whether `value` can start every task ID. */
+export const isPrefix = (value: unknown): value is string =>
+  typeof value === 'string' && PREFIX.test(value);
 
 /** Checks a prefix, for both `--prefix` and the question. */
 export const validPrefix: StandardSchemaV1<string, string> = {
   '~standard': {
-    validate: (value) =>
-      typeof value === 'string' && PREFIX.test(value) ? { value } : { issues: [{ message: RULE }] },
+    validate: (value) => (isPrefix(value) ? { value } : { issues: [{ message: PREFIX_RULE }] }),
     vendor: 'lif',
     version: 1,
   },
