@@ -5,7 +5,8 @@ import { table } from '@loomcli/plugins/table';
 import { KINDS } from './config';
 import type { Config, Kind } from './config';
 import { openBoard } from './store';
-import { describeTask, printedLine, stateText } from './task';
+import { validTag } from './tag-rule';
+import { describeTask, printedLine, stateText, tagsText } from './task';
 import type { Task } from './task';
 import { listTasks } from './tasks';
 import type { StateFilter } from './tasks';
@@ -69,6 +70,12 @@ export const list = new Command('list', {
     type: 'string',
     validate: validKind,
   })
+  .option('tag', {
+    description: 'List the tasks that carry this tag, and every other one named.',
+    multiple: true,
+    type: 'string',
+    validate: validTag,
+  })
   .exclusive('all', 'state')
   .exclusive('all', 'kind')
   .rows<Task>({
@@ -86,6 +93,7 @@ export const list = new Command('list', {
             header: 'TITLE',
             key: 'title',
           },
+          { format: (tags, _, context) => tagsText(tags, context), header: 'TAGS', key: 'tags' },
         ],
       }),
     },
@@ -95,7 +103,8 @@ export const list = new Command('list', {
     const { config, database } = await openBoard(context);
     try {
       const filter = filterFor(config, options);
-      await out.results(listTasks(database, filter).map((task) => describeTask(config, task)));
+      const tasks = listTasks(database, filter, options.tag);
+      await out.results(tasks.map((task) => describeTask(config, task)));
     } finally {
       database.close();
     }

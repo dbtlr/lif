@@ -81,7 +81,7 @@ describe('lif list', () => {
     const mock = await runLif(board, ['list']);
 
     expect(mock.stdout.text).toMatch(
-      /^ID +STATE +TITLE\nlif-1 +todo +in todo\nlif-2 +doing +in doing\n$/,
+      /^ID +STATE +TITLE +TAGS\nlif-1 +todo +in todo *\nlif-2 +doing +in doing *\n$/,
     );
   });
 
@@ -107,6 +107,57 @@ describe('lif list', () => {
 
     expect(mock.exitCode).toBe(2);
     expect(mock.stderr.text).toContain(message);
+  });
+
+  test('shows the tasks that carry the tag', async () => {
+    const board = await boardWith('todo', 'doing', 'review');
+    await runLif(board, ['tag', '1', 'cli']);
+    await runLif(board, ['tag', '3', 'cli', 'bug']);
+
+    expect(await listed(board, '--tag', 'cli')).toEqual(['todo', 'review']);
+    expect(await listed(board, '--tag', 'cli', '--tag', 'bug')).toEqual(['review']);
+    expect(await listed(board, '--tag', 'cli', '--tag', 'cli')).toEqual(['todo', 'review']);
+  });
+
+  test('combines --tag with the state filters', async () => {
+    const board = await boardWith('todo', 'doing', 'done');
+    for (const id of ['1', '2', '3']) {
+      // Each run writes the database, so they run in turn.
+      // oxlint-disable-next-line eslint/no-await-in-loop
+      await runLif(board, ['tag', id, 'cli']);
+    }
+
+    expect(await listed(board, '--tag', 'cli')).toEqual(['todo', 'doing']);
+    expect(await listed(board, '--tag', 'cli', '--state', 'doing')).toEqual(['doing']);
+    expect(await listed(board, '--tag', 'cli', '--kind', 'done')).toEqual(['done']);
+    expect(await listed(board, '--tag', 'cli', '--all')).toEqual(['todo', 'doing', 'done']);
+  });
+
+  test('lists nothing for a tag that no task carries', async () => {
+    const board = await boardWith('todo');
+
+    const mock = await runLif(board, ['list', '--tag', 'nobody', '--format', 'json']);
+
+    expect(mock.exitCode).toBe(0);
+    expect(JSON.parse(mock.stdout.text)).toEqual([]);
+  });
+
+  test('refuses a --tag value that is not a tag', async () => {
+    const board = await boardWith();
+
+    const mock = await runLif(board, ['list', '--tag', 'two words']);
+
+    expect(mock.exitCode).toBe(2);
+    expect(mock.stderr.text).toContain('A tag is 1 to 64 characters');
+  });
+
+  test('prints the tags of each task, sorted, in the last column', async () => {
+    const board = await boardWith('todo');
+    await runLif(board, ['tag', '1', 'cli', 'bug']);
+
+    const mock = await runLif(board, ['list']);
+
+    expect(mock.stdout.text).toMatch(/^lif-1 +todo +in todo +bug, cli$/m);
   });
 
   test('keeps and marks a task whose state the config no longer defines', async () => {

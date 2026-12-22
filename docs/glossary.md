@@ -13,7 +13,7 @@ The checkout a clone was created with, as opposed to a worktree added to it late
 _Avoid_: main worktree, root checkout
 
 **Shared git directory**:
-The git directory that every worktree of a clone uses. The board's database lives there, in `lif/`.
+The git directory that every worktree of a clone uses. The board's database lives there, in `lif/`, unless it was left in `.lif/` by a board made before its folder was a git repository.
 _Avoid_: common dir, git folder
 
 **Config**:

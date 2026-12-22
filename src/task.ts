@@ -17,6 +17,8 @@ export type Task = {
   readonly kind: Kind | null;
   readonly position: number;
   readonly createdAt: string;
+  /** Sorted by name, and empty when the task has none. */
+  readonly tags: readonly string[];
 };
 
 /** One entry of a task's log: a note, a move, or both. */
@@ -45,6 +47,7 @@ export const describeTask = (config: Config, stored: StoredTask): Task => ({
   number: stored.number,
   position: stored.position,
   state: stored.state,
+  tags: stored.tags,
   title: stored.title,
 });
 
@@ -73,6 +76,10 @@ export const printedText = (text: string, context: ViewContext): string =>
     .map((line) => printedLine(line, context))
     .join('\n');
 
+/** A task's tags as one line of text. */
+export const tagsText = (tags: readonly string[], context: ViewContext): string =>
+  tags.map((tag) => printedLine(tag, context)).join(', ');
+
 /** A state as text, marked when the config no longer defines it. */
 export const stateText = ({ kind, state }: Task, { style }: ViewContext): string =>
   `${style.escape(state)}${kind === null ? ' (not in the config)' : ''}`;
@@ -81,32 +88,48 @@ type Fields = {
   readonly id: string;
   readonly title: string;
   readonly state: Task;
+  readonly tags: readonly string[];
   readonly created: string;
   readonly body: string;
 };
 
-const layout = records<Fields>({
-  fields: [
-    'id',
-    { format: (title, _, context) => printedLine(title, context), key: 'title' },
-    {
-      format: (task, _, context) =>
-        task.kind === null
-          ? stateText(task, context)
-          : `${stateText(task, context)} (${task.kind})`,
-      key: 'state',
-    },
-    'created',
-    { format: (body, _, context) => printedText(body, context), key: 'body' },
-  ],
-  identifier: 'id',
-});
+/** The record of a task, with a line for its tags only when it has some. */
+const layout = (tagged: boolean) =>
+  records<Fields>({
+    fields: [
+      'id',
+      { format: (title, _, context) => printedLine(title, context), key: 'title' },
+      {
+        format: (task, _, context) =>
+          task.kind === null
+            ? stateText(task, context)
+            : `${stateText(task, context)} (${task.kind})`,
+        key: 'state',
+      },
+      ...(tagged
+        ? [
+            {
+              format: (tags: readonly string[], _: Fields, context: ViewContext) =>
+                tagsText(tags, context),
+              key: 'tags' as const,
+            },
+          ]
+        : []),
+      'created',
+      { format: (body, _, context) => printedText(body, context), key: 'body' },
+    ],
+    identifier: 'id',
+  });
+
+const tagged = layout(true);
+const untagged = layout(false);
 
 /** One task as a record. */
 export const taskRecord: View<Task> = {
   render: (task, context) => {
-    const { body, createdAt: created, id, title } = task;
-    return layout.row({ body, created, id, state: task, title }, 0, context);
+    const { body, createdAt: created, id, tags, title } = task;
+    const view = tags.length === 0 ? untagged : tagged;
+    return view.row({ body, created, id, state: task, tags, title }, 0, context);
   },
 };
 

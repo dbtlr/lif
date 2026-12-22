@@ -11,6 +11,9 @@ import { list } from './list';
 import { move } from './move';
 import { note } from './note';
 import { show } from './show';
+import { tag } from './tag';
+import { tags } from './tags';
+import { untag } from './untag';
 
 export const lif = new Application('lif', {
   description: 'A lightweight local task management tool built for agents.',
@@ -23,6 +26,9 @@ export const lif = new Application('lif', {
   .command(edit)
   .command(move)
   .command(note)
+  .command(tag)
+  .command(untag)
+  .command(tags)
   .action(({ command, graph, out }) =>
     out.render({ command, graph, variant: 'extended' }, helpPage),
   );
