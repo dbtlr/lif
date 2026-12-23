@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="lif icon" viewBox="0 0 16 16" width="32" height="32" stroke-linecap="round" stroke-linejoin="round">
+<rect width="16" height="16" rx="3" fill="#faf7e9"/>
+<g transform="translate(1.3333 1.3333) scale(.83333)" fill="#15574d">
+<path d="M4.5 1L1 8H3L0.5 13H5L7.5 8H6L7 6ZM11.5 1L9 6L10 8H8.5L11 13H15.5L13 8H15Z"/>
+<path fill="#df592b" d="M7.3 10H8.7L9.2 11.5H6.8ZM6.2 13H9.8L10.5 15H5.5Z"/>
+</g>
+</svg>
