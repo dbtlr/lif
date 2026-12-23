@@ -1,16 +1,22 @@
 # Storage and worktrees
 
-A Git clone has one board. You can create a task in the primary checkout
-and read its log from a linked worktree. A separate clone has its own board.
+In a standard Git clone, all worktrees share one board. You can create a task
+in the primary checkout and read its log from a linked worktree. A separate
+clone has its own board. If you used `--separate-git-dir`, see
+[Separate Git directories](#separate-git-directories).
 
 | What | Where |
 | --- | --- |
 | Config | `.lif/config.yaml` in the primary checkout |
 | Task database | `lif/lif.db` under the shared Git directory, normally `.git/lif/lif.db` |
 
-`lif init` writes a `.gitignore` inside `.lif/` that ignores everything there.
-It leaves tracked files alone. Task commands create the database on first use
-and can upgrade its schema, even when you only ask to list tasks.
+**Before running `lif init`, save any existing `.lif/.gitignore` outside
+`.lif/`.** If `.lif/config.yaml` is missing, lif replaces `.lif/.gitignore`
+with `*` to ignore everything in that directory. This discards local edits
+even if Git tracks the file.
+
+Task commands create the database on first use and can upgrade its schema,
+even when you only ask to list tasks.
 
 ## Find the board from a worktree
 
@@ -53,9 +59,16 @@ To relocate it later, run `lif init` from a shell that can write both
 locations. With no interaction, `lif init` takes the default and relocates
 the database.
 
-## Git cannot name a primary checkout
+## Separate Git directories
 
-A bare repository has no primary checkout. A linked worktree of a repository
-created with `--separate-git-dir` can also leave Git unable to name the
-primary checkout. Run lif from the primary checkout of a non-bare clone.
-A separate Git directory named `.git` does not have this limitation.
+If you used `--separate-git-dir`, run lif from the primary checkout.
+From a linked worktree, lif may fail to find that checkout or look for
+the board in the wrong directory.
+
+For example, if the checkout is `project/` and the Git directory is
+`storage/.git`, Git can list `storage/` as the first worktree. lif then
+looks for `storage/.lif/` and can report that there is no board. Do not
+run `lif init` in that linked worktree. It can create a second config
+for the same database, giving the same task two different IDs.
+
+A bare repository has no primary checkout. Use a non-bare clone to run lif.

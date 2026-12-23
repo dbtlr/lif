@@ -82,5 +82,6 @@ lif checks the sequence of states. It cannot tell who reviewed the code or
 whether the tests passed.
 
 Continue in this example repository to [change the review rule](guides/lifecycle.md).
-To start a board in your own project, run [`lif init`](reference/commands.md#init)
-there and choose its ID prefix.
+Before starting a board in an existing project, check the
+[`lif init` warning about `.lif/.gitignore`](reference/commands.md#init).
+Run `lif init` from the primary checkout and choose an ID prefix.

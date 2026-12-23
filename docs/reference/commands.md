@@ -5,6 +5,10 @@ options. To follow a complete example, [start your first project](../getting-sta
 
 ## init
 
+If `.lif/.gitignore` already exists, save a copy outside `.lif/` first.
+When the config is missing, [lif replaces that file](../guides/storage.md)
+even if Git tracks it.
+
 ```sh
 lif init --prefix app
 ```
