@@ -72,8 +72,11 @@ lif move 1 done
 lif list --all
 ```
 
-The number `1` is short for `app-1`. The log shows each move and the note.
-The list now shows `app-1` in `done`. Plain `lif list` leaves finished tasks out.
+The number `1` is short for `app-1`. The first command shows the moves to
+`doing` and `review` and the agent’s note. After you move the task to `done`,
+run `lif show 1` again to see the final move in the log.
+
+`lif list --all` includes the finished task. Plain `lif list` leaves it out.
 
 lif checks the sequence of states. It cannot tell who reviewed the code or
 whether the tests passed.

@@ -46,8 +46,8 @@ be on your PATH.
 If you later run `git init` in that project folder, lif keeps using the
 existing database until it relocates it. At a terminal, a task command asks
 whether to move the database. Decline to keep it there and stop the prompts.
-Without interaction, a task command warns and continues using the old path
-unless you already declined.
+Without interaction, a task command keeps using the old path. It prints a
+warning unless you already declined.
 
 To relocate it later, run `lif init` from a shell that can write both
 locations. With no interaction, `lif init` takes the default and relocates
