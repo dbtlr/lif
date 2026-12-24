@@ -16,7 +16,7 @@ import { tags } from './tags';
 import { untag } from './untag';
 
 export const lif = new Application('lif', {
-  description: 'A lightweight local task management tool built for agents.',
+  description: 'A local task board that enforces project rules for coding agents.',
   plugins: [help(), format(), interaction()],
 })
   .command(init)
