@@ -8,12 +8,14 @@ export type StoredGroup = {
   readonly level: string;
   /** The number of the parent group, or `null`. */
   readonly parent: number | null;
+  /** `null` when the group has none. */
+  readonly direction: string | null;
 };
 
 /** What a person sets on a group. */
 export type GroupFields = Pick<StoredGroup, 'level' | 'name' | 'parent'>;
 
-const COLUMNS = 'number, name, level, parent';
+const COLUMNS = 'number, name, level, parent, direction';
 
 /** Every group, in order of creation. */
 export const listGroups = (database: Database): StoredGroup[] =>

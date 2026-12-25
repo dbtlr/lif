@@ -5,6 +5,7 @@ import { helpPage } from '@loomcli/plugins/help/views';
 import { interaction } from '@loomcli/plugins/interaction';
 
 import { add } from './add';
+import { direction } from './direction';
 import { edit } from './edit';
 import { group } from './group';
 import { init } from './init';
@@ -33,6 +34,7 @@ export const lif = new Application('lif', {
   .command(tags)
   .command(group)
   .command(tree)
+  .command(direction)
   .action(({ command, graph, out }) =>
     out.render({ command, graph, variant: 'extended' }, helpPage),
   );

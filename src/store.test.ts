@@ -109,6 +109,26 @@ describe('the store', () => {
     expect(groups).toEqual([]);
   });
 
+  test('adds direction to a database at version 4, and keeps its groups', async () => {
+    const board = await boardIn();
+    await mkdir(dirname(board.database));
+    const old = new Database(board.database, { create: true });
+    for (const migration of MIGRATIONS.slice(0, 4)) {
+      old.run(migration);
+    }
+    old.run("INSERT INTO task_group (name, level) VALUES ('Kept', 'phase')");
+    old.run('PRAGMA user_version = 4');
+    old.close();
+
+    const database = await openStore(board);
+    const groups = database.query('SELECT name, direction FROM task_group').all();
+    const project = database.query('SELECT * FROM project_direction').all();
+    database.close();
+
+    expect(groups).toEqual([{ direction: null, name: 'Kept' }]);
+    expect(project).toEqual([]);
+  });
+
   test('changes nothing when it opens a database again', async () => {
     const board = await boardIn();
     const first = await openStore(board);

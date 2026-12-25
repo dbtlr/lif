@@ -27,6 +27,8 @@ export type Group = {
   readonly fit: Fit;
   /** The level the config wants of the parent. `null` for none, and for an unknown level. */
   readonly parentLevel: string | null;
+  /** The whole text, or `null` when the group has none. */
+  readonly direction: string | null;
   /** Counts the tasks of nested groups too. */
   readonly progress: Progress;
   /** The groups directly in this one, in order. */
@@ -101,6 +103,7 @@ export const buildOutline = (
     const groups = sorted.map((child) => child.group);
     const parent = group.parent === null ? undefined : known.get(group.parent);
     const built: Group = {
+      direction: group.direction,
       fit: fitOf(config, group.level, parent ?? null),
       groups,
       id,

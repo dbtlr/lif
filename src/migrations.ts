@@ -40,4 +40,10 @@ export const MIGRATIONS: readonly string[] = [
    ) STRICT;
    ALTER TABLE task ADD COLUMN group_number INTEGER REFERENCES task_group (number);
    CREATE INDEX task_group_number ON task (group_number)`,
+  // The direction of each group and of the project. Where there is none, no empty text is stored.
+  `ALTER TABLE task_group ADD COLUMN direction TEXT;
+   CREATE TABLE project_direction (
+     only INTEGER PRIMARY KEY CHECK (only = 1),
+     text TEXT NOT NULL
+   ) STRICT`,
 ];

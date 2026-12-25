@@ -80,8 +80,8 @@ and a group ID is never used again.
 group of any other level needs `--in` with a group of the level directly
 above.
 
-`show` prints the group, its progress, and the groups and tasks directly in
-it, finished ones included.
+`show` prints the group, its progress, its [direction](#direction) when it
+has one, and the groups and tasks directly in it, finished ones included.
 
 `edit` takes at least one of `--name`, `--in`, and `--level`. With `--in` or
 `--level`, the result must fit the config, and no group under this one may
@@ -105,11 +105,43 @@ the tasks in no group under `No group`. Progress counts the tasks beneath a
 group by kind, nested groups included, and counts a task whose state the
 config no longer defines as `not in the config`.
 
+A group with a [direction](#direction) shows its first line with text under
+the group line, after `>`.
+
 Without `--all`, finished tasks and [finished groups](../glossary.md) are
 left out. A finished group stays when it holds a group that is not finished,
 such as one with no tasks yet. Groups under one parent are sorted by their
 first unfinished task in the order of the board. Groups with no unfinished
 task come last, in order of creation.
+
+## direction
+
+```sh
+lif direction "Ship account recovery before anything else."
+lif direction g2 "Refunds block the launch; email can slip."
+lif direction g2
+lif direction g2 --clear
+```
+
+A direction is a short text that says where the project, or one
+[group](#group), is headed. Each has at most one.
+
+With no group ID, the command works on the project's direction. A single
+argument written as a group ID, such as `app-g2` or `g2`, names a group. One
+with another prefix is refused, so an ID from before you edited the prefix
+cannot replace the project's text. Any other single argument is the
+project's new text. To store a text that is written as a group ID, pipe it
+in with `-`. With two arguments, the first is the group and the second its
+new text.
+
+Without a text, `direction` prints what is there, or says that there is none.
+A new text replaces the whole of the old one and is kept exactly as written,
+line breaks included. Use `-` to read it from a pipe. A text that is empty or
+only whitespace is refused. `--clear` removes the direction and takes no text.
+
+`lif tree` shows the first line of a group's direction under the group, and
+`lif group show` prints the whole text. Removing a group removes its
+direction.
 
 ## move and note
 
@@ -162,11 +194,13 @@ A move without a note has a null `note`.
 A task's `group` holds the group's `id` and `name`, or is null. `group add`,
 `group edit`, and `group show` return a group with its `progress`, `groups`,
 and `tasks`. Its `fit` is `fits`, `unknown-level`, or `wrong-parent`, and
-`parentLevel` names the level the config wants of its parent. `tree` returns
+`parentLevel` names the level the config wants of its parent. Its `direction`
+is the whole text, or null. `direction` returns the `group` ID, null for the
+project, and the `direction`, or null. `tree` returns
 `groups`, nested in the same form, and the `tasks` in no group.
 
 Use `-` to read UTF-8 text from a pipe with `add --body`, `edit --body`,
-`move --note`, or in place of the text for `note`.
+`move --note`, or in place of the text for `note` and `direction`.
 
 ```sh
 printf '%s\n' 'Test the same link in two tabs.' | lif edit 1 --body -
