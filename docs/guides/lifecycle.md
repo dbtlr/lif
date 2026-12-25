@@ -60,3 +60,5 @@ If you remove a state, update any references in `initial` and `moves` too.
 A task still in the old state stays readable. You can move it to any state
 the config now defines. If the config itself is invalid, lif reports the
 problem and stops. Correct the file and run the command again.
+
+Next, [group tasks under levels](groups.md).

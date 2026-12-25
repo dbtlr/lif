@@ -19,3 +19,23 @@ export const parseId = (prefix: string, text: string): number => {
     `"${escapeControlCharacters(text)}" is not a task ID on this board. Write it as ${formatId(prefix, 12)}, or as 12.`,
   );
 };
+
+export class GroupIdError extends FatalError {
+  static override readonly code: string = 'invalid-group-id';
+  override name = 'GroupIdError';
+}
+
+/** The ID of the group with this number. */
+export const formatGroupId = (prefix: string, number: number): string => `${prefix}-g${number}`;
+
+/** The number that `text` names, written as a group ID of this board, with or without the prefix. */
+export const parseGroupId = (prefix: string, text: string): number => {
+  const short = text.startsWith(`${prefix}-`) ? text.slice(prefix.length + 1) : text;
+  const number = Number(short.slice(1));
+  if (/^g[0-9]+$/.test(short) && Number.isSafeInteger(number)) {
+    return number;
+  }
+  throw new GroupIdError(
+    `"${escapeControlCharacters(text)}" is not a group ID on this board. Write it as ${formatGroupId(prefix, 12)}, or as g12.`,
+  );
+};

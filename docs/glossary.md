@@ -21,7 +21,7 @@ The file in which a project defines its ID prefix, lifecycle, group levels, and 
 _Avoid_: settings, schema
 
 **ID prefix**:
-The start of every task ID on a board.
+The start of every task ID and group ID on a board.
 _Avoid_: key, project key
 
 ## The lifecycle
@@ -77,6 +77,10 @@ _Avoid_: layer, tier, group type
 **Group**:
 A named container of one level that holds tasks and the groups of the level below it.
 _Avoid_: folder, container, epic
+
+**Finished group**:
+A group with at least one task beneath it, nested groups included, where every one of those tasks has kind `done` or `dropped`. An empty group is not finished.
+_Avoid_: closed group, completed group
 
 **Direction**:
 A short text that says where the project, or one group, is headed.

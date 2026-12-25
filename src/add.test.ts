@@ -46,6 +46,7 @@ describe('lif add', () => {
     expect(JSON.parse(second.stdout.text)).toEqual({
       body: '',
       createdAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/),
+      group: null,
       id: 'lif-2',
       kind: 'open',
       number: 2,

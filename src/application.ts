@@ -6,6 +6,7 @@ import { interaction } from '@loomcli/plugins/interaction';
 
 import { add } from './add';
 import { edit } from './edit';
+import { group } from './group';
 import { init } from './init';
 import { list } from './list';
 import { move } from './move';
@@ -13,6 +14,7 @@ import { note } from './note';
 import { show } from './show';
 import { tag } from './tag';
 import { tags } from './tags';
+import { tree } from './tree';
 import { untag } from './untag';
 
 export const lif = new Application('lif', {
@@ -29,6 +31,8 @@ export const lif = new Application('lif', {
   .command(tag)
   .command(untag)
   .command(tags)
+  .command(group)
+  .command(tree)
   .action(({ command, graph, out }) =>
     out.render({ command, graph, variant: 'extended' }, helpPage),
   );

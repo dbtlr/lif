@@ -1,0 +1,155 @@
+/** Groups as text: the outline of `lif tree`, and the record of one group. */
+import { escapeControlCharacters } from '@loomcli/core';
+import type { View, ViewContext } from '@loomcli/core';
+import { records } from '@loomcli/plugins/records';
+
+import type { Group, Outline, Progress } from './outline';
+import { groupRefText, printedLine, stateText } from './task';
+import type { GroupRef, Task } from './task';
+
+/** The columns a line of text takes, as `printedLine` shows it and before any style. */
+const widthOf = (text: string): number =>
+  Bun.stringWidth(escapeControlCharacters(text.replaceAll('\t', '  ')));
+
+const widest = (texts: readonly string[]): number =>
+  texts.reduce((width, text) => Math.max(width, widthOf(text)), 0);
+
+const padding = (text: string, width: number): string =>
+  ' '.repeat(Math.max(0, width - widthOf(text)));
+
+const progressText = ({ active, done, dropped, open, unknown }: Progress): string => {
+  const counts: (readonly [number, string])[] = [
+    [done, 'done'],
+    [active, 'active'],
+    [open, 'open'],
+    [dropped, 'dropped'],
+    [unknown, 'not in the config'],
+  ];
+  const parts = counts.filter(([count]) => count > 0).map(([count, name]) => `${count} ${name}`);
+  return parts.length === 0 ? 'no tasks' : parts.join(', ');
+};
+
+/** What is wrong with where a group sits, or `undefined` when it fits the config. */
+const flagOf = ({ fit, parentLevel }: Group): string | undefined => {
+  if (fit === 'fits') {
+    return undefined;
+  }
+  if (fit === 'unknown-level') {
+    return 'not in the config';
+  }
+  return parentLevel === null ? 'takes no parent' : `needs a parent of level ${parentLevel}`;
+};
+
+type Line =
+  | { readonly group: Group; readonly indent: string }
+  | { readonly task: Task; readonly indent: string }
+  | { readonly heading: string };
+
+/** The part of a group's line that its progress follows. */
+const groupHead = (group: Group): string => {
+  const flag = flagOf(group);
+  return `${group.id}  ${group.name} (${group.level}${flag === undefined ? '' : `, ${flag}`})`;
+};
+
+/**
+ * The lines as text. Progress starts in one column for all group lines, and IDs and states are
+ * padded to one width. A state the config no longer defines is not padded to.
+ */
+const printedLines = (lines: readonly Line[], context: ViewContext): string[] => {
+  const tasks = lines.flatMap((line) => ('task' in line ? [line.task] : []));
+  const idWidth = widest(tasks.map(({ id }) => id));
+  const stateWidth = widest(tasks.filter(({ kind }) => kind !== null).map(({ state }) => state));
+  const column = widest(
+    lines.flatMap((line) => ('group' in line ? [line.indent + groupHead(line.group)] : [])),
+  );
+  return lines.map((line) => {
+    if ('heading' in line) {
+      return line.heading;
+    }
+    if ('group' in line) {
+      const head = line.indent + groupHead(line.group);
+      return `${printedLine(head, context)}${padding(head, column)}   ${progressText(line.group.progress)}`;
+    }
+    const { task } = line;
+    const state = task.kind === null ? `${task.state} (not in the config)` : task.state;
+    const id = `${task.id}${padding(task.id, idWidth)}`;
+    return `${line.indent}${id}  ${stateText(task, context)}${padding(state, stateWidth)}  ${printedLine(task.title, context)}`;
+  });
+};
+
+const groupLines = (group: Group, indent: string): Line[] => [
+  { group, indent },
+  ...group.groups.flatMap((nested) => groupLines(nested, `${indent}  `)),
+  ...group.tasks.map((task) => ({ indent: `${indent}  `, task })),
+];
+
+/** The groups with everything in them, then the tasks in no group. Empty when there is neither. */
+export const outlineView: View<Pick<Outline, 'groups' | 'tasks'>> = {
+  render: ({ groups, tasks }, context) => {
+    const lines: Line[] = groups.flatMap((group) => groupLines(group, ''));
+    if (tasks.length > 0) {
+      lines.push({ heading: 'No group' }, ...tasks.map((task) => ({ indent: '  ', task })));
+    }
+    return printedLines(lines, context)
+      .map((line) => `${line}\n`)
+      .join('');
+  },
+};
+
+type Fields = {
+  readonly id: string;
+  readonly name: string;
+  readonly level: Group;
+  readonly parent: GroupRef | null;
+  readonly progress: Progress;
+};
+
+/** The record of a group, with a line for its parent only when it has one. */
+const layout = (nested: boolean) =>
+  records<Fields>({
+    fields: [
+      'id',
+      { format: (name, _, context) => printedLine(name, context), key: 'name' },
+      {
+        format: (group, _, context) => {
+          const flag = flagOf(group);
+          const level = printedLine(group.level, context);
+          return flag === undefined ? level : `${level} (${flag})`;
+        },
+        key: 'level',
+      },
+      ...(nested
+        ? [
+            {
+              format: (parent: GroupRef | null, _: Fields, context: ViewContext) =>
+                parent === null ? '' : groupRefText(parent, context),
+              key: 'parent' as const,
+            },
+          ]
+        : []),
+      { format: (progress) => progressText(progress), key: 'progress' },
+    ],
+    identifier: 'id',
+  });
+
+/** One group as a record. */
+export const groupRecord: View<Group> = {
+  render: (group, context) => {
+    const { id, name, parent, progress } = group;
+    const view = layout(parent !== null);
+    return view.row({ id, level: group, name, parent, progress }, 0, context);
+  },
+};
+
+/** One group as a record, followed by the groups and then the tasks directly in it. */
+export const groupContentsRecord: View<Group> = {
+  render: (group, context) => {
+    const section = (heading: string, lines: readonly Line[]): string[] =>
+      lines.length === 0 ? [] : [heading, ...printedLines(lines, context)];
+    const nested = group.groups.map((child) => ({ group: child, indent: '  ' }));
+    const tasks = group.tasks.map((task) => ({ indent: '  ', task }));
+    const printed = [...section('groups', nested), ...section('tasks', tasks)];
+    const record = groupRecord.render(group, context);
+    return printed.length === 0 ? record : `${record}\n${printed.join('\n')}\n`;
+  },
+};

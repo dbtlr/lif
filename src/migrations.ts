@@ -30,4 +30,14 @@ export const MIGRATIONS: readonly string[] = [
      PRIMARY KEY (task, name)
    ) STRICT, WITHOUT ROWID;
    CREATE INDEX tag_name ON tag (name, task)`,
+  // The groups, and the group of each task. Whether a group fits the config, and its progress, are
+  // computed when read and never stored.
+  `CREATE TABLE task_group (
+     number     INTEGER PRIMARY KEY AUTOINCREMENT,
+     name       TEXT NOT NULL,
+     level      TEXT NOT NULL,
+     parent     INTEGER REFERENCES task_group (number)
+   ) STRICT;
+   ALTER TABLE task ADD COLUMN group_number INTEGER REFERENCES task_group (number);
+   CREATE INDEX task_group_number ON task (group_number)`,
 ];
