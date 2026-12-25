@@ -1,7 +1,7 @@
 import { Database, SQLiteError } from 'bun:sqlite';
 import { existsSync } from 'node:fs';
 import { mkdir, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 import { escapeControlCharacters, FatalError } from '@loomcli/core';
 import type { ActionContext } from '@loomcli/core';
@@ -54,6 +54,12 @@ const storageCode = (error: unknown): string | undefined => {
   return expected && 'code' in error ? String(error.code) : undefined;
 };
 
+/** Whether the error says that the file is no lif database, or no longer a whole one. */
+const isDamage = (error: unknown): error is SQLiteError =>
+  error instanceof SQLiteError &&
+  (/^SQLITE_(?:CORRUPT|NOTADB)/.test(error.code ?? '') ||
+    /^no such (?:table|column)/.test(error.message));
+
 /**
  * The failure for an error from SQLite or the file system. Any other error is answered as it is.
  * For a database that `canMove` to where it belongs, it also says what relocates it.
@@ -64,6 +70,12 @@ const databaseFailure = (path: string, error: unknown, canMove: boolean): unknow
     return error;
   }
   const file = escapeControlCharacters(path);
+  if (isDamage(error)) {
+    return new DatabaseError(
+      `The database at ${file} is damaged (${code}: ${escapeControlCharacters(error.message)}). Restore it from a copy. Without one, move it and the files beside it whose names start with ${basename(file)} elsewhere, and lif starts an empty one.`,
+      { cause: error },
+    );
+  }
   const failure = code.startsWith('SQLITE_BUSY')
     ? `lif could not write the database at ${file}, because another process kept it locked. Run the command again.`
     : `lif cannot open or write the database at ${file} (${code}). Let lif write the folder ${escapeControlCharacters(dirname(path))}, then run the command again.`;
@@ -89,6 +101,15 @@ export const write = <Result>(database: Database, work: () => Result): Result =>
         return work();
       })
       .immediate();
+  } catch (error) {
+    throw databaseFailure(database.filename, error, leftBehind.get(database)?.canMove === true);
+  }
+};
+
+/** Runs `work`, which only reads, in one transaction, so all it reads is from the same moment. */
+export const read = <Result>(database: Database, work: () => Result): Result => {
+  try {
+    return database.transaction(work)();
   } catch (error) {
     throw databaseFailure(database.filename, error, leftBehind.get(database)?.canMove === true);
   }
@@ -262,7 +283,8 @@ export const relocateDatabase = async ({
     if (code === undefined && !(error instanceof DatabaseError)) {
       throw error;
     }
-    const reason = error instanceof DatabaseError ? error.message : `The error is ${code}.`;
+    const known = isDamage(error) ? databaseFailure(from, error, false) : error;
+    const reason = known instanceof DatabaseError ? known.message : `The error is ${code}.`;
     const old = escapeControlCharacters(from);
     const home = escapeControlCharacters(to);
     throw new RelocationError(

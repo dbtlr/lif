@@ -87,6 +87,14 @@ folders below it, every task command and `lif init` stop and change nothing.
 Elsewhere in the repository nothing stops. You can still start a new board
 with `lif init` in the top folder of the primary checkout.
 
+## A damaged database
+
+If a command says that the database is damaged, lif cannot read some or all
+of the board. Restore `lif.db` from a copy. If you have none, move `lif.db`
+and any files beside it whose names start with `lif.db` to another folder.
+The next task command starts an empty database. The config is a separate file
+and stays as it is.
+
 ## Separate Git directories
 
 If you used `--separate-git-dir`, Git does not record where the primary

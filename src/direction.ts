@@ -9,7 +9,7 @@ import { readProjectDirection, writeGroupDirection, writeProjectDirection } from
 import { foundGroup } from './group-rule';
 import { listGroups } from './groups';
 import { formatGroupId, groupNumberIn, parseGroupId } from './id';
-import { openBoard, write } from './store';
+import { openBoard, read, write } from './store';
 import { printedText } from './task';
 
 export class EmptyDirectionError extends FatalError {
@@ -160,7 +160,7 @@ export const direction = new Command('direction', {
         return;
       }
       if (text === undefined) {
-        const current = directionOf(database, config, group);
+        const current = read(database, () => directionOf(database, config, group));
         await out.results({ [OUTCOME]: 'read', direction: current, group: id });
         return;
       }

@@ -1,9 +1,11 @@
 /** One board per clone in the git layouts where git does not tell every worktree the same thing. */
+import { Database } from 'bun:sqlite';
 import { describe, expect, test } from 'bun:test';
 import { chmod, mkdir, readdir, readFile, rename, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import {
+  boardLeftBehind,
   repositoryWithWorktree,
   runGit,
   runLif,
@@ -322,4 +324,19 @@ describe('the command that brings a hidden board', () => {
     expect(both.exitCode).toBe(1);
     expect(both.stderr.text).not.toContain('`mv');
   });
+});
+
+test('lif init says that a left-behind database is damaged', async () => {
+  const { from, root } = await boardLeftBehind();
+  const database = new Database(from);
+  database.run('PRAGMA journal_mode = DELETE');
+  database.close();
+  const bytes = await readFile(from);
+  await writeFile(from, bytes.fill(255, 4096));
+
+  const init = await runLif(root, ['init']);
+
+  expect(init.exitCode).toBe(1);
+  expect(init.stderr.text).toContain(`${from} is damaged`);
+  expect(init.stderr.text).toContain('Restore it from a copy');
 });

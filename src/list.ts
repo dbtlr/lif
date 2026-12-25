@@ -4,7 +4,7 @@ import { table } from '@loomcli/plugins/table';
 
 import { KINDS } from './config';
 import type { Config, Kind } from './config';
-import { openBoard } from './store';
+import { openBoard, read } from './store';
 import { validTag } from './tag-rule';
 import { describeTask, printedLine, stateText, tagsText } from './task';
 import type { Task } from './task';
@@ -103,7 +103,7 @@ export const list = new Command('list', {
     const { config, database } = await openBoard(context);
     try {
       const filter = filterFor(config, options);
-      const tasks = listTasks(database, filter, options.tag);
+      const tasks = read(database, () => listTasks(database, filter, options.tag));
       await out.results(tasks.map((task) => describeTask(config, task)));
     } finally {
       database.close();
