@@ -5,10 +5,6 @@ options. To follow a complete example, [start your first project](../getting-sta
 
 ## init
 
-If `.lif/.gitignore` already exists, save a copy outside `.lif/` first.
-When the config is missing, [lif replaces that file](../guides/storage.md)
-even if Git tracks it.
-
 ```sh
 lif init --prefix app
 ```
@@ -17,6 +13,11 @@ Creates the [board config](../guides/storage.md). An ID prefix starts with a
 lowercase letter and contains 1 to 10 lowercase letters and digits. Without
 `--prefix`, lif offers a prefix based on the folder name at a terminal.
 With `--no-input` or no terminal, it uses that default.
+
+If `.lif/.gitignore` is already a regular file, lif keeps it. When there is
+no config yet and those rules would let Git see the board, `lif init` stops
+in a Git repository and names the line to add. Outside Git, it creates the
+board and warns. See [storage](../guides/storage.md) for the details.
 
 Running `lif init` again preserves the config. It can also
 [relocate a database](../guides/storage.md#a-folder-becomes-a-git-repository).

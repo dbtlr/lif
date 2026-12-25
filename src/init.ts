@@ -1,15 +1,20 @@
-import { link, mkdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { link, lstat, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
-import { Command, FatalError } from '@loomcli/core';
+import { Command, escapeControlCharacters, FatalError } from '@loomcli/core';
 import { text } from '@loomcli/prompts';
 
-import { resolveBoard } from './board';
-import type { Board } from './board';
-import { defaultConfig } from './config';
+import { hiddenFromGit, resolveBoard } from './board';
+import type { Board, BoardHost } from './board';
+import { codeOf, defaultConfig } from './config';
 import { prefixFrom, validPrefix } from './prefix';
 import { offerRelocation, shownPath } from './store';
 import type { BoardContext } from './store';
+
+export class BoardNotIgnoredError extends FatalError {
+  static override readonly code: string = 'board-not-ignored';
+  override name = 'BoardNotIgnoredError';
+}
 
 const exists = async (path: string): Promise<boolean> => {
   try {
@@ -20,9 +25,20 @@ const exists = async (path: string): Promise<boolean> => {
   }
 };
 
-/** Creates `file` whole or not at all. Answers `false` when it is already there. */
-const publish = async (file: string, content: string): Promise<boolean> => {
-  const temporary = `${file}.${crypto.randomUUID()}`;
+/** The ignore file lif writes, which hides the whole board directory, itself included. */
+const IGNORE_ALL = '*\n';
+
+const temporaryFor = (file: string): string => `${file}.${crypto.randomUUID()}`;
+
+/**
+ * Creates `file` whole or not at all, by way of the file `temporary` beside it. Answers `false` when
+ * it is already there.
+ */
+const publish = async (
+  file: string,
+  content: string,
+  temporary = temporaryFor(file),
+): Promise<boolean> => {
   try {
     await writeFile(temporary, content);
     await link(temporary, file);
@@ -37,18 +53,99 @@ const publish = async (file: string, content: string): Promise<boolean> => {
   }
 };
 
-/**
- * Puts `content` at `file` in one step. It replaces whatever entry is there and never writes
- * through it, so a symbolic link a repository ships at `file` cannot aim the write elsewhere.
- */
-const replace = async (file: string, content: string): Promise<void> => {
-  const temporary = `${file}.${crypto.randomUUID()}`;
+const isSymbolicLink = async (path: string): Promise<boolean> => {
   try {
-    await writeFile(temporary, content, { flag: 'wx' });
-    await rename(temporary, file);
+    const found = await lstat(path);
+    return found.isSymbolicLink();
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Removes the symbolic link seen at `file`, and never the file it names. The entry is set aside
+ * before it is looked at again, so a regular file saved over the link in between is put back.
+ */
+export const removeLink = async (file: string): Promise<void> => {
+  const aside = temporaryFor(file);
+  try {
+    await rename(file, aside);
   } catch (error) {
-    await rm(temporary, { force: true });
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+      return;
+    }
     throw error;
+  }
+  if (!(await isSymbolicLink(aside))) {
+    try {
+      // Unlike a rename, a link never replaces what is there.
+      await link(aside, file);
+    } catch (error) {
+      throw new FatalError(
+        escapeControlCharacters(
+          `lif stopped, because ${file} changed while lif was reading it. The file that was there is kept at ${aside}.`,
+        ),
+        { cause: error },
+      );
+    }
+  }
+  await rm(aside);
+};
+
+/** Whether an ignore file ignores everything beside it, with no later rule that takes some back. */
+const ignoresAll = (content: string): boolean => {
+  const rules = content.split(/\r?\n/).map((line) => line.replace(/ +$/, ''));
+  const last = rules.lastIndexOf('*');
+  return last !== -1 && !rules.slice(last).some((rule) => rule.startsWith('!'));
+};
+
+/** The text of the ignore file that is there. */
+const ignoreText = async (file: string): Promise<string> => {
+  const refuse = (reason: string, options?: ErrorOptions) =>
+    new FatalError(
+      `lif stopped, because it cannot read ${escapeControlCharacters(file)} (${reason}), so it cannot tell whether git would see the board. Nothing was changed. Make it a file you can read, then run \`lif init\` again.`,
+      options,
+    );
+  try {
+    const entry = await lstat(file);
+    if (entry.isFile()) {
+      return await readFile(file, 'utf8');
+    }
+  } catch (error) {
+    throw refuse(codeOf(error), { cause: error });
+  }
+  // Reading a named pipe would wait for a writer.
+  throw refuse('not a regular file');
+};
+
+/**
+ * Makes sure an ignore file keeps the board out of git. A symbolic link is replaced, because a
+ * repository can ship one that names a file elsewhere. A regular file that is already there is never
+ * changed: one that would let git see the board stops the run, or draws a warning outside git.
+ */
+const settleIgnoreFile = async (
+  board: Board,
+  temporaryConfig: string,
+  context: BoardContext & { readonly host: BoardHost },
+): Promise<void> => {
+  const file = join(board.directory, '.gitignore');
+  if (await isSymbolicLink(file)) {
+    await removeLink(file);
+  }
+  if (await publish(file, IGNORE_ALL)) {
+    return;
+  }
+  const rules = await ignoreText(file);
+  const hidden = await hiddenFromGit(context.host, board, basename(temporaryConfig));
+  if (hidden === false) {
+    throw new BoardNotIgnoredError(
+      `lif stopped, because git would see the board with the rules in ${escapeControlCharacters(file)}. Nothing was changed. Add a last line that holds only * to that file, then run \`lif init\` again.`,
+    );
+  }
+  if (hidden === undefined && !ignoresAll(rules)) {
+    await context.out.warn(
+      `lif kept ${shownPath(file, context)} as it is. If this folder becomes a git repository, git may see the board. To hide it, add a last line that holds only * to that file.`,
+    );
   }
 };
 
@@ -71,10 +168,10 @@ export const init = new Command('init', { description: 'Create the board for thi
     validate: validPrefix,
   })
   .action(async (context) => {
-    const { host, interactive, options, out, style } = context;
+    const { host, interactive, options, out } = context;
     const board = await resolveBoard(host);
     const config = join(board.directory, 'config.yaml');
-    const alreadyExists = `A board already exists at ${style.escape(board.directory)}. Nothing changed.`;
+    const alreadyExists = `A board already exists at ${shownPath(board.directory, context)}. Nothing changed.`;
     // A board directory without a config is left by an `init` that failed, so it is completed.
     if (await exists(config)) {
       await (board.database === board.databaseHome
@@ -91,15 +188,18 @@ export const init = new Command('init', { description: 'Create the board for thi
     try {
       await mkdir(board.directory, { recursive: true });
     } catch (error) {
-      throw new FatalError(`lif cannot create ${board.directory}: ${String(error)}`, {
-        cause: error,
-      });
+      throw new FatalError(
+        escapeControlCharacters(`lif cannot create ${board.directory}: ${String(error)}`),
+        { cause: error },
+      );
     }
     // Before the config, so that git never sees it. A `.gitignore` here outranks the project's own.
-    await replace(join(board.directory, '.gitignore'), '*\n');
+    // Named now, so that git is asked about the name that is used. A killed run leaves it behind.
+    const temporary = temporaryFor(config);
+    await settleIgnoreFile(board, temporary, context);
     // Another `init` may have published the config since the check above.
-    const created = await publish(config, defaultConfig(prefix));
+    const created = await publish(config, defaultConfig(prefix), temporary);
     await out.print(
-      created ? `Created the board's config at ${style.escape(config)}` : alreadyExists,
+      created ? `Created the board's config at ${shownPath(config, context)}` : alreadyExists,
     );
   });

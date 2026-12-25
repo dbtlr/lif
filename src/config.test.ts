@@ -67,6 +67,25 @@ describe('a valid config', () => {
     },
   );
 
+  test.each(['>', '|'])('trims a means written as a %s block', (style) => {
+    const answer = parseConfig(
+      lines(
+        ...VALID.slice(0, 5),
+        '    done:',
+        '      kind: done',
+        `      means: ${style}`,
+        '        Accepted.',
+        'tags:',
+        '  bug:',
+        `    means: ${style}`,
+        '      It broke.',
+      ),
+    );
+
+    expect('config' in answer && answer.config.states.get('done')?.means).toBe('Accepted.');
+    expect('config' in answer && answer.config.tags.get('bug')?.means).toBe('It broke.');
+  });
+
   test('needs no moves', () => {
     const answer = parseConfig(lines(...VALID.slice(0, 6)));
 

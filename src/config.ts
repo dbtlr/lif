@@ -177,8 +177,9 @@ const readMeans = (
   fields: Entries,
 ): string | undefined => {
   const value = fields.get('means')?.value;
-  const means = value && textOf(value);
-  if (means !== undefined && means.trim() !== '') {
+  // A YAML block ends with a line break, which is not part of the sentence.
+  const means = value && textOf(value)?.trim();
+  if (means !== undefined && means !== '') {
     return means;
   }
   if (value === undefined || value.node !== undefined) {
@@ -456,7 +457,7 @@ export class ConfigError extends FatalError {
 }
 
 /** The system's code for a failed read, such as `ENOENT`. */
-const codeOf = (error: unknown): string =>
+export const codeOf = (error: unknown): string =>
   error instanceof Error && 'code' in error ? String(error.code) : 'unknown error';
 
 const configText = async (file: string): Promise<string> => {

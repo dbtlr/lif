@@ -153,6 +153,18 @@ describe('the resolver', () => {
     expect(await resolveIn(linked)).toContain('no primary checkout');
   });
 
+  test('escapes control characters in the path of a repository it refuses', async () => {
+    const { primary, root } = await repositoryWithWorktree();
+    const bare = join(root, 'bare-\u001b[31mred\u202exyz.git');
+    await runGit(root, 'clone', '-q', '--bare', primary, bare);
+
+    const refused = await resolveIn(bare);
+
+    expect(refused).toContain('no primary checkout');
+    expect(refused).not.toContain('\u001b');
+    expect(refused).not.toContain('\u202e');
+  });
+
   test('walks up to the nearest board outside git', async () => {
     const root = await temporaryDirectory();
     const inner = join(root, 'inner');
