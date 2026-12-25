@@ -8,7 +8,7 @@ import { isDirectory, isFile, isSame } from './files';
 import { refuseSplitBoard } from './refusals';
 
 const BOARD_DIRECTORY = '.lif';
-const CONFIG_FILE = 'config.yaml';
+export const CONFIG_FILE = 'config.yaml';
 const DATABASE_FILE = 'lif.db';
 
 /** In the board directory, records that the person chose to leave the database there. */

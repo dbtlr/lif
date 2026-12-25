@@ -76,12 +76,19 @@ export const found = (config: Config, number: number, stored: StoredTask | undef
 };
 
 /**
+ * One line of text as it is shown: a control character as its escape, and a tab as two spaces. It
+ * is not yet escaped for Loom's markup.
+ */
+export const plainLine = (text: string): string =>
+  escapeControlCharacters(text.replaceAll('\t', '  '));
+
+/**
  * One line of text from a task, safe to print: a control character shows as its escape, so text
  * that holds a terminal sequence cannot hide or restyle what a person reads. A tab shows as two
  * spaces.
  */
 export const printedLine = (text: string, { style }: ViewContext): string =>
-  style.escape(escapeControlCharacters(text.replaceAll('\t', '  ')));
+  style.escape(plainLine(text));
 
 /** Text of several lines from a task, each line safe to print. */
 export const printedText = (text: string, context: ViewContext): string =>

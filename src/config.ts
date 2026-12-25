@@ -515,6 +515,20 @@ export const parseConfig = (
 export class ConfigError extends FatalError {
   static override readonly code: string = 'invalid-config';
   override name = 'ConfigError';
+  /** The config's path. */
+  readonly file: string;
+  /** The faults found in the file, in line order. None when the file could not be read. */
+  readonly faults: readonly ConfigFault[];
+
+  constructor(
+    message: string | readonly string[],
+    file: string,
+    { faults = [], ...options }: ErrorOptions & { faults?: readonly ConfigFault[] } = {},
+  ) {
+    super(message, options);
+    this.file = file;
+    this.faults = faults;
+  }
 }
 
 /** The system's code for a failed read, such as `ENOENT`. */
@@ -531,6 +545,7 @@ const configText = async (file: string): Promise<string> => {
       code === 'ENOENT'
         ? `lif stopped, because there is no config at ${path}. Run \`lif init\` to create it.`
         : `lif stopped, because it cannot read the config at ${path} (${code}). Make it a file you can read, then run the command again.`,
+      file,
       { cause: error },
     );
   }
@@ -543,8 +558,12 @@ export const readConfig = async (board: Board): Promise<Config> => {
   if ('config' in answer) {
     return answer.config;
   }
-  throw new ConfigError([
-    `lif stopped, because the config at ${escapeControlCharacters(file)} is not valid. Fix each fault, then run the command again.`,
-    ...answer.faults.map(({ line, message }) => `line ${line}: ${message}`),
-  ]);
+  throw new ConfigError(
+    [
+      `lif stopped, because the config at ${escapeControlCharacters(file)} is not valid. Fix each fault, then run the command again.`,
+      ...answer.faults.map(({ line, message }) => `line ${line}: ${message}`),
+    ],
+    file,
+    { faults: answer.faults },
+  );
 };

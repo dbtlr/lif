@@ -58,7 +58,7 @@ If you later run `git init` in that project folder, lif keeps using the
 existing database until it relocates it. At a terminal, a task command asks
 whether to move the database. Decline to keep it there and stop the prompts.
 Without interaction, a task command keeps using the old path. It prints a
-warning unless you already declined.
+warning unless you already declined. `lif guide --hook` neither asks nor warns.
 
 To relocate it later, run `lif init` from a shell that can write both
 locations. With no interaction, `lif init` takes the default and relocates
@@ -71,6 +71,7 @@ Git can end up below that, when you run `git init` in a parent folder or move
 the project into a repository. lif does not use it there, because other
 worktrees could not find it. In the folder that holds that board, and in the
 folders below it, every task command and `lif init` stop and change nothing.
+`lif guide --hook` prints the reason in place of the guide.
 
 - **If the repository has no board,** the message gives the command that
   brings the `.lif/` folder to the primary checkout. The tasks come with it,
@@ -158,6 +159,10 @@ with it, so what lif does there depends on what is already recorded.
 - **A database under the shared Git directory:** commands run from elsewhere
   use it without a warning. lif run in the checkout does not see it, and
   starts another.
+
+`lif guide --hook` is the exception. For a board without a database, it
+prints the reason in place of the guide and exits 0. With one in `.lif/`, it
+uses it without a warning.
 
 A `.git` file makes that folder a checkout for every Git command run in it.
 
