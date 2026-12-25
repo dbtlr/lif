@@ -47,8 +47,9 @@ lif list --kind active --state todo
 lif list --all --tag bug --tag area:cli
 ```
 
-`show` prints the task, its group when it has one, and its log, with the
-oldest entry first.
+`show` prints the task, its group when it has one, its
+[dependencies](#depend-and-undepend) with the unmet ones marked, and its log,
+with the oldest entry first.
 
 `list` prints tasks in order. By default, it omits tasks whose state has
 kind `done` or `dropped`.
@@ -70,9 +71,11 @@ lif order app-7 --top
 lif order app-7 --before app-12
 ```
 
-`next` lists what is ready: every task whose state has kind `open`, in the
-order of the board, with the name of its group. When the project has a
-[direction](#direction), its first line with text is printed above, after `>`.
+`next` lists what is ready: every task whose state has kind `open` and whose
+[dependencies](#depend-and-undepend) are all done, in the order of the
+board, with the name of its group. When the project has a
+[direction](#direction), its first line with text is printed above, after
+`>`.
 
 ```text
 > Ship billing by the end of the month.
@@ -80,14 +83,17 @@ order of the board, with the name of its group. When the project has a
 Ready
   app-7   Invoice email       Billing
   app-12  Fix typo in footer
+Waiting
+  app-8   Refund button       waits on app-9
 Needs a move to a valid state
   app-6   Rename the logo     review is not in the config
 ```
 
-A task whose state the config no longer defines is never ready. It is listed
-under `Needs a move to a valid state`, and [`move`](#move-and-note) takes it
-to any defined state. A section with no task is left out, and with neither
-section `next` prints `No task is ready.`
+An open task with an unmet dependency is listed under `Waiting`, with the
+tasks it waits on. A task whose state the config no longer defines is never
+ready. It is listed under `Needs a move to a valid state`, and
+[`move`](#move-and-note) takes it to any defined state. A section with no
+task is left out, and with no section `next` prints `No task is ready.`
 
 The board has one order for all its tasks. A new task goes to the end.
 `order` puts one task elsewhere, and the others keep their order among
@@ -104,6 +110,33 @@ Only `order` changes the order. A task keeps its place through every move, so
 a reopened task is where it was. Finished tasks have a place too, and can be
 ordered or named. A task cannot go beside itself. The log records nothing
 about order.
+
+## depend and undepend
+
+```sh
+lif depend app-5 app-9
+lif undepend app-5 app-9
+```
+
+`depend` makes the first task wait on the second: here `app-5` waits on
+`app-9`. A task can depend on any number of tasks, in any group. A task cannot
+depend on itself, and a dependency that would close a cycle is refused with the
+chain of tasks in it. `undepend` takes a dependency away. Adding one that is
+there, or removing one that is not, changes nothing and succeeds. The log
+records nothing about dependencies.
+
+A dependency is met only when the other task's state has kind `done`. A dropped
+task does not meet it, and neither does a task whose state the config no longer
+defines.
+
+lif checks dependencies when work starts: a [move](#move-and-note) into a
+state of kind `active` from a state of kind `open`, `done`, or `dropped`.
+While a dependency is unmet, that move is refused and nothing is written.
+Moves between active states are not checked, and neither is a move from an
+open state straight to a done one. So you can add a dependency to a task
+already under way. A task in a state the config no longer defines can move
+to any defined state without this check. [Try the
+refusal](../guides/lifecycle.md#make-a-task-wait-on-another).
 
 ## group
 
@@ -144,9 +177,13 @@ lif tree --all
 ```
 
 Prints each group with its progress, the groups and tasks in it, and then
-the tasks in no group under `No group`. Progress counts the tasks beneath a
-group by kind, nested groups included, and counts a task whose state the
-config no longer defines as `not in the config`.
+the tasks in no group under `No group`. The line of an unfinished task with
+an unmet [dependency](#depend-and-undepend) ends with what it waits on, such
+as `(waits on app-9 dropped, app-12)`. A task in a state the config no
+longer defines is marked `not in the config` there. `group show` marks its
+tasks the same way. Progress counts the tasks beneath a group by kind,
+nested groups included, and counts a task whose state the config no longer
+defines as `not in the config`.
 
 A group with a [direction](#direction) shows its first line with text under
 the group line, after `>`.
@@ -230,20 +267,27 @@ does not mention.
 
 ## JSON and standard input
 
-Add `--format json` to any task command. For example, `lif show 1 --format json`
-includes the task’s `log`. Each entry has a timestamp (`at`), the states
-(`from` and `to`), and a `note`. A note alone has null values for both states.
-A move without a note has a null `note`.
+Add `--format json` to any task command. For example,
+`lif show 1 --format json` includes the task’s `dependencies` and `log`.
+A dependency has the other task's `id`, `title`, `state`, and `kind`, and `unmet`, which is null
+when it is met and otherwise `not-done`, `dropped`, or `unknown-state`.
+`depend` and `undepend` return the task that waits, with its `dependencies`.
+Each log entry has a timestamp (`at`), the states (`from` and `to`), and a
+`note`. A note alone has null values for both states. A move without a note
+has a null `note`.
 
 A task's `group` holds the group's `id` and `name`, or is null. `group add`,
 `group edit`, and `group show` return a group with its `progress`, `groups`,
 and `tasks`. Its `fit` is `fits`, `unknown-level`, or `wrong-parent`, and
-`parentLevel` names the level the config wants of its parent. Its `direction`
-is the whole text, or null. `direction` returns the `group` ID, null for the
-project, and the `direction`, or null. `next` returns the whole `direction`,
-or null, and two lists of tasks in the form `list` uses: `ready` and
-`needsMove`. `order` returns the task it placed. `tree` returns
-`groups`, nested in the same form, and the `tasks` in no group.
+`parentLevel` names the level the config wants of its parent. Its
+`direction` is the whole text, or null. `direction` returns the `group` ID,
+null for the project, and the `direction`, or null. `next` returns the whole
+`direction`, or null, and three lists of tasks in the form `list` uses:
+`ready`, `waiting`, and `needsMove`. Each task in `waiting` also has
+`waitsOn`, its unmet dependencies. `order` returns the task it placed.
+`tree` returns `groups`, nested in the same form, and the `tasks` in no
+group. Each task in a group or in `tree` also has `waitsOn`, which is empty
+when it waits on nothing or is finished.
 
 Use `-` to read UTF-8 text from a pipe with `add --body`, `edit --body`,
 `move --note`, or in place of the text for `note` and `direction`.

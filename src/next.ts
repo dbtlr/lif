@@ -5,6 +5,8 @@ import { Command } from '@loomcli/core';
 import type { View, ViewContext } from '@loomcli/core';
 
 import type { Config } from './config';
+import { readDependencies, unmetIn, waitsOnText } from './dependencies';
+import type { Dependency } from './dependencies';
 import { readProjectDirection } from './directions';
 import { firstLineOf, padding, widest } from './layout';
 import { openBoard } from './store';
@@ -12,26 +14,38 @@ import { describeTask, printedLine } from './task';
 import type { Task } from './task';
 import { listTasks } from './tasks';
 
+/** A task that could be started but for what it waits on. */
+type Waiting = Task & { readonly waitsOn: readonly Dependency[] };
+
 export type Next = {
   /** The whole text of the project's direction, or `null` when it has none. */
   readonly direction: string | null;
-  /** The tasks of kind `open`, in order. */
+  /** The tasks of kind `open` whose dependencies are all done, in order. */
   readonly ready: readonly Task[];
+  /** The other tasks of kind `open`, each with its unmet dependencies, in order. */
+  readonly waiting: readonly Waiting[];
   /** The tasks whose state the config no longer defines, in order. They are never ready. */
   readonly needsMove: readonly Task[];
 };
 
 /** The answer, read in one transaction so that all of it is from the same moment. */
 const readNext = (database: Database, config: Config): Next => {
-  const { direction, stored } = database.transaction(() => ({
+  const { dependencies, direction, stored } = database.transaction(() => ({
+    dependencies: readDependencies(database, config),
     direction: readProjectDirection(database),
     stored: listTasks(database),
   }))();
   const tasks = stored.map((task) => describeTask(config, task));
+  const open = tasks
+    .filter(({ kind }) => kind === 'open')
+    .map((task) => ({ task, waitsOn: unmetIn(dependencies.get(task.number)) }));
   return {
     direction,
     needsMove: tasks.filter(({ kind }) => kind === null),
-    ready: tasks.filter(({ kind }) => kind === 'open'),
+    ready: open.filter(({ waitsOn }) => waitsOn.length === 0).map(({ task }) => task),
+    waiting: open
+      .filter(({ waitsOn }) => waitsOn.length > 0)
+      .map(({ task, waitsOn }) => Object.assign(task, { waitsOn })),
   };
 };
 
@@ -40,10 +54,18 @@ type Row = { readonly id: string; readonly title: string; readonly detail: strin
 
 type Section = { readonly heading: string; readonly rows: readonly Row[] };
 
-const sectionsOf = ({ needsMove, ready }: Next): Section[] => [
+const sectionsOf = ({ needsMove, ready, waiting }: Next): Section[] => [
   {
     heading: 'Ready',
     rows: ready.map(({ group, id, title }) => ({ detail: group?.name ?? '', id, title })),
+  },
+  {
+    heading: 'Waiting',
+    rows: waiting.map(({ id, title, waitsOn }) => ({
+      detail: waitsOnText(waitsOn.map((one) => one.id)),
+      id,
+      title,
+    })),
   },
   {
     heading: 'Needs a move to a valid state',

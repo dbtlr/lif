@@ -129,6 +129,29 @@ describe('the store', () => {
     expect(project).toEqual([]);
   });
 
+  test('adds dependencies to a database at version 5, and keeps its tasks', async () => {
+    const board = await boardIn();
+    await mkdir(dirname(board.database));
+    const old = new Database(board.database, { create: true });
+    for (const migration of MIGRATIONS.slice(0, 5)) {
+      old.run(migration);
+    }
+    old.run(
+      "INSERT INTO task (title, state, position, created_at) VALUES ('Kept', 'todo', 1, '2026-01-01T00:00:00.000Z')",
+    );
+    old.run('PRAGMA user_version = 5');
+    old.close();
+
+    const database = await openStore(board);
+    const tasks = database.query('SELECT title FROM task').all();
+    const pairs = database.query('SELECT * FROM dependency').all();
+    database.close();
+
+    expect(tasks).toEqual([{ title: 'Kept' }]);
+    expect(pairs).toEqual([]);
+    expect(versionOf(board.database)).toBe(MIGRATIONS.length);
+  });
+
   test('changes nothing when it opens a database again', async () => {
     const board = await boardIn();
     const first = await openStore(board);

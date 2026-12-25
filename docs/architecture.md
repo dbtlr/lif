@@ -22,9 +22,9 @@ An empty database under the shared git directory would hide every task the board
 
 A comparison against a state name works for the default config and fails for every project that renames a state.
 
-**A state changes only through the move path.** The move path checks the move against the config and writes the log entry in the same transaction as the new state. When the config no longer defines the task's current state, the move path accepts a move to any state the config defines.
+**A state changes only through the move path.** The move path checks the move against the config and writes the log entry in the same transaction as the new state. When the config no longer defines the task's current state, the move path accepts a move to any state the config defines. The move path also refuses to start work on a task that waits: a move into a state of kind `active`, from a state of kind `open`, `done`, or `dropped`, while a dependency is unmet. A dependency is met only while the task waited on is in a state of kind `done`. A dropped task, or one whose state the config no longer defines, leaves it unmet. A task whose current state the config no longer defines is not checked for this.
 
-A state written any other way skips the check and leaves no record of how the task got there.
+A state written any other way skips these checks and leaves no record of how the task got there.
 
 ## Derived facts
 

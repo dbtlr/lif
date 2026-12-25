@@ -30,6 +30,8 @@ describe('lif', () => {
       'note',
       'tag',
       'untag',
+      'depend',
+      'undepend',
       'tags',
       'group',
       'tree',
