@@ -44,6 +44,39 @@ move. The first task still has its original review entry. The change applies
 to every worktree of this clone. Remove `done` from the `doing` list to
 restore the original rule.
 
+## Make a task wait on another
+
+Some work cannot start until other work is done. Add two tasks and make the
+first one wait on the second.
+
+```sh
+lif add "Expire old reset links"
+lif add "Store when a link was made"
+lif depend 3 4
+lif next
+```
+
+`lif next` offers `app-4` as ready and lists `app-3` under `Waiting`. Now run
+`lif move 3 doing` separately. Expect exit code 1 and this message.
+
+```text
+app-3 cannot move from todo to doing, because it waits on app-4 (todo). Nothing was written. Finish app-4 first. If app-3 no longer needs app-4, run `lif undepend app-3 app-4`.
+```
+
+There are two ways on. When the work is needed, finish it and start again.
+
+```sh
+lif move 4 doing
+lif move 4 review
+lif move 4 done
+lif move 3 doing
+```
+
+When `app-3` no longer needs `app-4`, run `lif undepend 3 4` in place of the
+first three moves. A dropped task does not count as done, so a task that waits on
+one stays held until you remove that dependency. The check applies only when work
+starts. See [when lif checks](../reference/commands.md#depend-and-undepend).
+
 ## Define your own states
 
 - `initial` names the state for new tasks.

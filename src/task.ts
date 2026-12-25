@@ -3,7 +3,9 @@ import type { StandardSchemaV1, View, ViewContext } from '@loomcli/core';
 import { records } from '@loomcli/plugins/records';
 
 import type { Config, Kind } from './config';
+import type { Dependency } from './dependencies';
 import { formatGroupId, formatId } from './id';
+import { padding, widest } from './layout';
 import type { StoredTask } from './tasks';
 
 /** A group as another record names it. */
@@ -36,8 +38,11 @@ export type LogEntry = {
   readonly note: string | null;
 };
 
-/** A task with its log, oldest entry first. */
-export type LoggedTask = Task & { readonly log: readonly LogEntry[] };
+/** A task with its dependencies and its log, oldest entry first. */
+export type LoggedTask = Task & {
+  readonly dependencies: readonly Dependency[];
+  readonly log: readonly LogEntry[];
+};
 
 export class UnknownTaskError extends FatalError {
   static override readonly code: string = 'unknown-task';
@@ -162,15 +167,30 @@ const logEntry = ({ at, from, note, to }: LogEntry, context: ViewContext): strin
   return [`  ${at}${move}`, ...lines.map((line) => `    ${printedLine(line, context)}`)];
 };
 
-/** One task as a record, followed by its log when it has one. */
+/** Every dependency of a task, with its state, and the unmet ones marked. */
+const dependencyLines = (dependencies: readonly Dependency[], context: ViewContext): string[] => {
+  const idWidth = widest(dependencies.map(({ id }) => id));
+  const states = dependencies.map(({ kind, state }) =>
+    kind === null ? `${state} (not in the config)` : state,
+  );
+  const stateWidth = widest(states);
+  return dependencies.map(({ id, title, unmet }, index) => {
+    const state = states[index] ?? '';
+    const mark = unmet === null ? '' : '  unmet';
+    return `  ${id}${padding(id, idWidth)}  ${printedLine(state, context)}${padding(state, stateWidth)}  ${printedLine(title, context)}${mark}`;
+  });
+};
+
+/** A headed part of a record, or nothing when it has no line. */
+const section = (heading: string, lines: readonly string[]): string =>
+  lines.length === 0 ? '' : `\n${heading}\n${lines.join('\n')}\n`;
+
+/** One task as a record, followed by its dependencies and its log when it has them. */
 export const loggedTaskRecord: View<LoggedTask> = {
   render: (task, context) => {
-    const record = taskRecord.render(task, context);
-    if (task.log.length === 0) {
-      return record;
-    }
     const entries = task.log.flatMap((entry) => logEntry(entry, context));
-    return `${record}\nlog\n${entries.join('\n')}\n`;
+    const waits = section('dependencies', dependencyLines(task.dependencies, context));
+    return `${taskRecord.render(task, context)}${waits}${section('log', entries)}`;
   },
 };
 

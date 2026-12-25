@@ -2,10 +2,12 @@
 import type { View, ViewContext } from '@loomcli/core';
 import { records } from '@loomcli/plugins/records';
 
+import { waitsOnText } from './dependencies';
+import type { Dependency } from './dependencies';
 import { firstLineOf, padding, widest, widthOf } from './layout';
-import type { Group, Outline, Progress } from './outline';
+import type { Group, Outline, OutlineTask, Progress } from './outline';
 import { groupRefText, printedLine, printedText, stateText } from './task';
-import type { GroupRef, Task } from './task';
+import type { GroupRef } from './task';
 
 const progressText = ({ active, done, dropped, open, unknown }: Progress): string => {
   const counts: (readonly [number, string])[] = [
@@ -32,9 +34,20 @@ const flagOf = ({ fit, parentLevel }: Group): string | undefined => {
 
 type Line =
   | { readonly group: Group; readonly indent: string }
-  | { readonly task: Task; readonly indent: string }
+  | { readonly task: OutlineTask; readonly indent: string }
   | { readonly direction: string; readonly indent: string }
   | { readonly heading: string };
+
+/** What ends the line of a task that waits, such as `  (waits on app-9, app-12 dropped)`. */
+const waitingText = (waitsOn: readonly Dependency[]): string => {
+  const named = waitsOn.map(({ id, unmet }) => {
+    if (unmet === 'dropped') {
+      return `${id} dropped`;
+    }
+    return unmet === 'unknown-state' ? `${id} not in the config` : id;
+  });
+  return named.length === 0 ? '' : `  (${waitsOnText(named)})`;
+};
 
 /** The part of a group's line that its progress follows. */
 const groupHead = (group: Group): string => {
@@ -67,7 +80,7 @@ const printedLines = (lines: readonly Line[], context: ViewContext): string[] =>
     const { task } = line;
     const state = task.kind === null ? `${task.state} (not in the config)` : task.state;
     const id = `${task.id}${padding(task.id, idWidth)}`;
-    return `${line.indent}${id}  ${stateText(task, context)}${padding(state, stateWidth)}  ${printedLine(task.title, context)}`;
+    return `${line.indent}${id}  ${stateText(task, context)}${padding(state, stateWidth)}  ${printedLine(task.title, context)}${waitingText(task.waitsOn)}`;
   });
 };
 

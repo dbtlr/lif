@@ -5,6 +5,7 @@ import { helpPage } from '@loomcli/plugins/help/views';
 import { interaction } from '@loomcli/plugins/interaction';
 
 import { add } from './add';
+import { depend } from './depend';
 import { direction } from './direction';
 import { edit } from './edit';
 import { group } from './group';
@@ -18,6 +19,7 @@ import { show } from './show';
 import { tag } from './tag';
 import { tags } from './tags';
 import { tree } from './tree';
+import { undepend } from './undepend';
 import { untag } from './untag';
 
 export const lif = new Application('lif', {
@@ -29,6 +31,8 @@ export const lif = new Application('lif', {
   .command(show)
   .command(list)
   .command(next)
+  .command(depend)
+  .command(undepend)
   .command(order)
   .command(edit)
   .command(move)

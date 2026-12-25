@@ -5,6 +5,8 @@
 import type { Database } from 'bun:sqlite';
 
 import type { Config, Kind } from './config';
+import { readDependencies, unmetIn } from './dependencies';
+import type { Dependency } from './dependencies';
 import { fitOf, parentLevel } from './group-rule';
 import type { Fit } from './group-rule';
 import { listGroups } from './groups';
@@ -16,6 +18,9 @@ import { listTasks } from './tasks';
 
 /** The count of tasks by kind. `unknown` counts those whose state the config no longer defines. */
 export type Progress = Readonly<Record<Kind | 'unknown', number>>;
+
+/** A task in the tree, with what it still waits on. A finished task waits on nothing. */
+export type OutlineTask = Task & { readonly waitsOn: readonly Dependency[] };
 
 /** A group as the commands answer it, with everything beneath it. */
 export type Group = {
@@ -34,14 +39,14 @@ export type Group = {
   /** The groups directly in this one, in order. */
   readonly groups: readonly Group[];
   /** The tasks directly in this one, in order. */
-  readonly tasks: readonly Task[];
+  readonly tasks: readonly OutlineTask[];
 };
 
 export type Outline = {
   /** The groups with no parent, in order. */
   readonly groups: readonly Group[];
   /** The tasks in no group, in order. */
-  readonly tasks: readonly Task[];
+  readonly tasks: readonly OutlineTask[];
   readonly byNumber: ReadonlyMap<number, Group>;
 };
 
@@ -82,7 +87,7 @@ const inOrder = (ranked: readonly Ranked[]): readonly Ranked[] =>
 export const buildOutline = (
   config: Config,
   stored: readonly StoredGroup[],
-  tasks: readonly Task[],
+  tasks: readonly OutlineTask[],
 ): Outline => {
   const known = new Map(stored.map((group) => [group.number, group]));
   const places = new Map(tasks.map((task, place) => [task.id, place]));
@@ -144,15 +149,17 @@ export const buildOutline = (
 
 /** The outline of the board, read in one transaction so that all of it is from the same moment. */
 export const readOutline = (database: Database, config: Config): Outline => {
-  const { groups, tasks } = database.transaction(() => ({
+  const { dependencies, groups, tasks } = database.transaction(() => ({
+    dependencies: readDependencies(database, config),
     groups: listGroups(database),
     tasks: listTasks(database),
   }))();
-  return buildOutline(
-    config,
-    groups,
-    tasks.map((task) => describeTask(config, task)),
-  );
+  const described = tasks.map((stored) => {
+    const task = describeTask(config, stored);
+    const waitsOn = isFinishedTask(task) ? [] : unmetIn(dependencies.get(task.number));
+    return Object.assign(task, { waitsOn });
+  });
+  return buildOutline(config, groups, described);
 };
 
 const openGroup = (group: Group): Group => ({

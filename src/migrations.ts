@@ -46,4 +46,11 @@ export const MIGRATIONS: readonly string[] = [
      only INTEGER PRIMARY KEY CHECK (only = 1),
      text TEXT NOT NULL
    ) STRICT`,
+  // Which task waits on which. Whether a task is ready is computed when read, never stored.
+  `CREATE TABLE dependency (
+     task    INTEGER NOT NULL REFERENCES task (number),
+     on_task INTEGER NOT NULL REFERENCES task (number),
+     PRIMARY KEY (task, on_task)
+   ) STRICT, WITHOUT ROWID;
+   CREATE INDEX dependency_on_task ON dependency (on_task, task)`,
 ];

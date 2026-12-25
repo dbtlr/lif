@@ -129,6 +129,7 @@ describe('lif next', () => {
       direction: 'First.\nSecond.',
       needsMove: [],
       ready: JSON.parse(await run(cwd, 'list', '--format', 'json')),
+      waiting: [],
     });
   });
 
@@ -136,7 +137,12 @@ describe('lif next', () => {
     const cwd = await board();
 
     expect(await run(cwd, 'next')).toBe('No task is ready.\n');
-    expect(await nextAnswer(cwd)).toEqual({ direction: null, needsMove: [], ready: [] });
+    expect(await nextAnswer(cwd)).toEqual({
+      direction: null,
+      needsMove: [],
+      ready: [],
+      waiting: [],
+    });
 
     await run(cwd, 'direction', 'Ship it');
 
