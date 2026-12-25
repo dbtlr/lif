@@ -17,6 +17,12 @@ outside the lif checkout. Start a board, add a task, and move it into `doing`.
 
 ```sh
 lif init --prefix app
+```
+
+`lif init` may ask whether to teach new agent sessions this project's rules.
+Answer before you go on. No is fine for a try.
+
+```sh
 lif add "Make reset links single-use"
 lif move 1 doing
 ```

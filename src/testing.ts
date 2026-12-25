@@ -181,8 +181,8 @@ export const boardBelowRepository = async () => {
   return { inner, root };
 };
 
-/** A terminal to run lif on, wide enough that no path wraps, where `keys` answer its questions. */
-export const onTerminal = (...keys: string[]) => ({ terminal: { columns: 200, keys, rows: 24 } });
+/** A terminal to run lif on, wide enough that no message wraps, where `keys` answer its questions. */
+export const onTerminal = (...keys: string[]) => ({ terminal: { columns: 2000, keys, rows: 24 } });
 
 /** Rewrites the config of the board in `root`. */
 export const editConfig = async (root: string, change: (text: string) => string): Promise<void> => {

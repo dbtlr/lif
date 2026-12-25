@@ -34,6 +34,6 @@ A stored copy goes stale when a dependency changes state, a task moves between g
 
 ## The session hook
 
-**With no board, the hook path prints nothing and exits 0.** The hook runs at the start of every agent session on the machine, including sessions in projects that do not use lif.
+**With no board, the hook path prints nothing and exits 0.** The hook runs when an agent session starts, is cleared, or is compacted, in every project on the machine, including projects that do not use lif.
 
 Any output there enters an unrelated session, and a failure there interrupts it. This is how [principle 6](principles.md#6-teaching-follows-presence) holds for the hook.

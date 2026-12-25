@@ -8,6 +8,7 @@ import { hiddenFromGit, resolveBoard } from './board';
 import type { Board, BoardHost } from './board';
 import { codeOf, defaultConfig } from './config';
 import { isSymbolicLink } from './files';
+import { offerHook } from './hook-offer';
 import { prefixFrom, validPrefix } from './prefix';
 import { refuseSplitBoard } from './refusals';
 import { offerRelocation, shownPath } from './store';
@@ -196,4 +197,7 @@ export const init = new Command('init', { description: 'Create the board for thi
     await out.print(
       created ? `Created the board's config at ${shownPath(config, context)}` : alreadyExists,
     );
+    if (created) {
+      await offerHook(context);
+    }
   });
