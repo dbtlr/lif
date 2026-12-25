@@ -8,7 +8,7 @@ import type { ActionContext } from '@loomcli/core';
 import { confirm } from '@loomcli/prompts';
 import type { PromptContext } from '@loomcli/prompts';
 
-import { requireBoard } from './board';
+import { KEEP_MARKER, requireBoard } from './board';
 import type { Board } from './board';
 import { readConfig } from './config';
 import { MIGRATIONS } from './migrations';
@@ -18,9 +18,6 @@ const BUSY_TIMEOUT_MS = 5000;
 
 /** The `user_version` of a database that was relocated, so that nothing writes it again. */
 const RELOCATED_VERSION = 2_147_483_647;
-
-/** In the board directory, the record that the person chose to leave the database there. */
-const KEEP_MARKER = 'keep-database-here';
 
 /** The open databases that are left behind, each with where it belongs. */
 const leftBehind = new WeakMap<Database, string>();

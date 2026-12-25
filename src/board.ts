@@ -1,11 +1,26 @@
-import { stat } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { realpath, stat } from 'node:fs/promises';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
-import { FatalError } from '@loomcli/core';
+import { escapeControlCharacters, FatalError } from '@loomcli/core';
 import type { Host } from '@loomcli/core';
 
 const BOARD_DIRECTORY = '.lif';
 const DATABASE_FILE = 'lif.db';
+
+/** In the board directory, records that the person chose to leave the database there. */
+export const KEEP_MARKER = 'keep-database-here';
+
+/**
+ * The files whose names an ignore file must cover to hide the board, beside the temporary copy of the
+ * config. The database's journal and the temporary copy of the ignore file are left out.
+ */
+const BOARD_FILES = [
+  'config.yaml',
+  DATABASE_FILE,
+  `${DATABASE_FILE}-wal`,
+  `${DATABASE_FILE}-shm`,
+  KEEP_MARKER,
+];
 
 /** What the resolver reads from a run. */
 export type BoardHost = Pick<Host, 'cwd' | 'env' | 'spawn'>;
@@ -113,7 +128,7 @@ const repository = async (host: BoardHost) => {
       : await listedPrimaryCheckout(host, gitDirectory);
   if (primaryCheckout === undefined) {
     throw new FatalError(
-      `The repository at ${gitDirectory} has no primary checkout that git can name, so there is nowhere for the board. Run lif from a primary checkout.`,
+      `The repository at ${escapeControlCharacters(gitDirectory)} has no primary checkout that git can name, so there is nowhere for the board. Run lif from a primary checkout.`,
     );
   }
   return { gitDirectory, primaryCheckout };
@@ -158,6 +173,47 @@ export const resolveBoard = async (host: BoardHost): Promise<Board> => {
   const leftBehind = found !== undefined && !(await isFile(databaseHome)) && (await isFile(beside));
   const database = leftBehind ? beside : databaseHome;
   return { database, databaseHome, directory, exists: await isDirectory(directory) };
+};
+
+/**
+ * Whether git's ignore rules hide the files in `BOARD_FILES` and `temporaryConfig`, the name in the
+ * board directory that the config is first written under. Answers `undefined` outside git, where
+ * there is nobody to ask. The board directory must exist.
+ */
+export const hiddenFromGit = async (
+  { env, spawn }: BoardHost,
+  { databaseHome, directory }: Board,
+  temporaryConfig: string,
+): Promise<boolean | undefined> => {
+  if (dirname(databaseHome) === directory) {
+    return undefined;
+  }
+  const checkout = await realpath(dirname(directory));
+  // Git does not follow a symbolic link, so the board is asked about by its real path.
+  const inside = relative(checkout, await realpath(directory));
+  const steps = inside.split(sep);
+  if (isAbsolute(inside) || steps[0] === '..' || steps.includes('.git')) {
+    return true;
+  }
+  // The `./` keeps git from reading a name that starts with a colon as pathspec magic.
+  const paths = [...BOARD_FILES, temporaryConfig].map((name) => `./${join(inside, name)}`);
+  // Both options, because git run in the checkout may find another repository, or none.
+  // `--no-index` asks about the rules alone.
+  const checked = await git({ cwd: checkout, env, spawn }, [
+    '--git-dir',
+    dirname(dirname(databaseHome)),
+    '--work-tree',
+    checkout,
+    'check-ignore',
+    '--no-index',
+    '--',
+    ...paths,
+  ]);
+  // 1 means that no path is ignored.
+  if (checked.code > 1) {
+    throw gitFailure(checked.stderr);
+  }
+  return checked.stdout.split('\n').filter(Boolean).length === paths.length;
 };
 
 /** The board, for a command that cannot work without one. */

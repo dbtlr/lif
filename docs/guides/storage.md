@@ -10,10 +10,15 @@ clone has its own board. If you used `--separate-git-dir`, see
 | Config | `.lif/config.yaml` in the primary checkout |
 | Task database | `lif/lif.db` under the shared Git directory, normally `.git/lif/lif.db` |
 
-**Before running `lif init`, save any existing `.lif/.gitignore` outside
-`.lif/`.** If `.lif/config.yaml` is missing, lif replaces `.lif/.gitignore`
-with `*` to ignore everything in that directory. This discards local edits
-even if Git tracks the file.
+When it creates a board, `lif init` writes a `.lif/.gitignore` that holds
+`*`, so Git ignores the whole directory. If a regular file is already there,
+lif keeps it and checks its rules. When they would let Git see the board,
+`lif init` stops before it creates the config. Add a last line that holds
+only `*` to the file, then run `lif init` again. Outside Git, lif creates
+the board and prints a warning instead. A symbolic link at that path is
+replaced, and the file it points to stays unchanged. If lif cannot read what
+is there, it stops and names the file. Once there is a config, `lif init`
+does not check the ignore file.
 
 Task commands create the database on first use and can upgrade its schema,
 even when you only ask to list tasks.

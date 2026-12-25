@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'bun:test';
-import { lstat, mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { lif } from './application';
+import { removeLink } from './init';
 import {
   boardLeftBehind,
   mockIn,
@@ -139,6 +140,273 @@ describe('lif init where .lif/.gitignore is a symbolic link', () => {
       '.gitignore',
       'config.yaml',
     ]);
+  });
+});
+
+/** A repository whose `.lif/.gitignore` holds `content` and has no config beside it. */
+const repositoryWithIgnoreFile = async (content: string) => {
+  const checkouts = await repositoryWithWorktree();
+  const file = join(checkouts.primary, '.lif', '.gitignore');
+  await mkdir(join(checkouts.primary, '.lif'));
+  await writeFile(file, content);
+  return { ...checkouts, file };
+};
+
+const commitIgnoreFile = async (primary: string): Promise<void> => {
+  await runGit(primary, 'add', '--force', '.lif/.gitignore');
+  await runGit(primary, 'commit', '-q', '-m', 'ignore file');
+};
+
+describe('lif init where .lif/.gitignore is a file', () => {
+  test.each(['*\n', '# mine\n*', '*\n!.gitignore\n', 'config.yaml*\nlif.db*\nkeep-*\n'])(
+    'keeps %j, which hides the board, and creates the board',
+    async (content) => {
+      const { file, linked, primary } = await repositoryWithIgnoreFile(content);
+
+      const mock = await init(linked, '--prefix', 'demo');
+
+      expect(mock.exitCode).toBe(0);
+      expect(mock.stderr.text).toBe('');
+      expect(await readFile(file, 'utf8')).toBe(content);
+      expect(await configIn(primary)).toBe(DEFAULT_CONFIG);
+      expect(await runGit(primary, 'status', '--porcelain', '--untracked-files=all')).not.toContain(
+        'config.yaml',
+      );
+    },
+  );
+
+  test('keeps a tracked file, and git sees no change', async () => {
+    const { primary } = await repositoryWithIgnoreFile('# shared\n*\n');
+    await commitIgnoreFile(primary);
+
+    const mock = await init(primary);
+
+    expect(mock.exitCode).toBe(0);
+    expect(await runGit(primary, 'status', '--porcelain', '--untracked-files=all')).toBe('');
+  });
+
+  test('keeps edits to a tracked file that are not committed', async () => {
+    const { file, primary } = await repositoryWithIgnoreFile('*\n');
+    await commitIgnoreFile(primary);
+    await writeFile(file, '# local change\n*\n');
+
+    const mock = await init(primary);
+
+    expect(mock.exitCode).toBe(0);
+    expect(await readFile(file, 'utf8')).toBe('# local change\n*\n');
+  });
+
+  test.each([
+    '',
+    'notes.md\n',
+    'config.yaml\nlocal-change\n',
+    '*\n!config.yaml\n',
+    // Leaves out the temporary file that a killed init can leave behind.
+    'config.yaml\nlif.db*\nkeep-*\n',
+    // Hides some temporary names, but not one with a letter, which a random one has.
+    '*\n!config.yaml.*[a-f]*\n',
+  ])(
+    'stops at %j, which does not hide the board, changing nothing and naming the fix',
+    async (content) => {
+      const { file, primary, root } = await repositoryWithIgnoreFile(content);
+      const before = await snapshot(root);
+
+      const refused = await init(primary);
+
+      expect(refused.exitCode).toBe(1);
+      expect(refused.stderr.text).toContain(file);
+      expect(refused.stderr.text).toContain('Add a last line that holds only *');
+      expect(await snapshot(root)).toEqual(before);
+
+      await writeFile(file, `${content}\n*\n`);
+      const retried = await init(primary);
+
+      expect(retried.exitCode).toBe(0);
+    },
+  );
+
+  test.each(['a file without read permission', 'a directory', 'a named pipe'])(
+    'stops at %s, naming it and the fix, and changes nothing',
+    async (what) => {
+      const { file, primary } = await repositoryWithIgnoreFile('*\n');
+      if (what === 'a directory') {
+        await rm(file);
+        await mkdir(file);
+      } else if (what === 'a named pipe') {
+        await rm(file);
+        await Bun.spawn(['mkfifo', file]).exited;
+      } else {
+        await chmod(file, 0o000);
+      }
+
+      const refused = await init(primary);
+
+      expect(refused.exitCode).toBe(1);
+      expect(refused.stderr.text).toContain(`cannot read ${file}`);
+      expect(refused.stderr.text).toContain('Make it a file you can read');
+      expect(await readdir(join(primary, '.lif'))).toEqual(['.gitignore']);
+
+      await rm(file, { recursive: true });
+      await writeFile(file, '*\n');
+      const retried = await init(primary);
+
+      expect(retried.exitCode).toBe(0);
+    },
+  );
+
+  test('keeps a file that hides the board outside git, without a warning', async () => {
+    const root = await temporaryDirectory();
+    await mkdir(join(root, '.lif'));
+    await writeFile(join(root, '.lif', '.gitignore'), '# mine\n*\n');
+
+    const mock = await init(root);
+
+    expect(mock.exitCode).toBe(0);
+    expect(mock.stderr.text).toBe('');
+    expect(await readFile(join(root, '.lif', '.gitignore'), 'utf8')).toBe('# mine\n*\n');
+  });
+
+  test.each(['config.yaml\n', '*\n!config.yaml\n'])(
+    'keeps %j outside git, creates the board, and warns',
+    async (content) => {
+      const root = await temporaryDirectory();
+      const file = join(root, '.lif', '.gitignore');
+      await mkdir(join(root, '.lif'));
+      await writeFile(file, content);
+
+      const mock = await init(root, '--prefix', 'demo');
+
+      expect(mock.exitCode).toBe(0);
+      expect(await configIn(root)).toBe(DEFAULT_CONFIG);
+      expect(await readFile(file, 'utf8')).toBe(content);
+      expect(mock.stderr.text).toContain(file);
+      expect(mock.stderr.text).toContain('add a last line that holds only *');
+    },
+  );
+});
+
+describe('the paths lif init prints', () => {
+  test.each([
+    ['creates the board', 0],
+    ['finds one', 1],
+  ])('escape control characters when it %s', async (_, earlier) => {
+    const directory = join(await temporaryDirectory(), 'head-\u001b[31mred\u202exyz');
+    await mkdir(directory);
+    if (earlier > 0) {
+      await init(directory);
+    }
+
+    const mock = await init(directory);
+
+    expect(mock.exitCode).toBe(0);
+    expect(mock.stdout.text).toContain('head-');
+    expect(mock.stdout.text).not.toContain('\u001b');
+    expect(mock.stdout.text).not.toContain('\u202e');
+  });
+});
+
+/** A repository whose `.lif` links to `target`, a directory with an ignore file that hides little. */
+const repositoryWithLinkedBoard = async (target: string) => {
+  const { primary } = await repositoryWithWorktree();
+  const real = join(primary, target);
+  await mkdir(real, { recursive: true });
+  await writeFile(join(real, '.gitignore'), 'notes.md\n');
+  await symlink(target, join(primary, '.lif'));
+  return { primary, real };
+};
+
+describe('lif init where .lif is a symbolic link', () => {
+  test.each(['../elsewhere', '.git/board'])(
+    'creates the board in %s, where git does not look',
+    async (target) => {
+      const { primary, real } = await repositoryWithLinkedBoard(target);
+
+      const mock = await init(primary, '--prefix', 'demo');
+
+      expect(mock.exitCode).toBe(0);
+      expect(await configIn(primary)).toBe(DEFAULT_CONFIG);
+      expect(await readFile(join(real, '.gitignore'), 'utf8')).toBe('notes.md\n');
+      expect(await runGit(primary, 'status', '--porcelain', '--untracked-files=all')).not.toContain(
+        'config.yaml',
+      );
+    },
+  );
+
+  test('stops where git would read the name of the real path as an instruction', async () => {
+    const { primary, real } = await repositoryWithLinkedBoard(':(top)board');
+    // The path git would ask about if it took `:(top)` for pathspec magic.
+    await writeFile(join(primary, '.gitignore'), '/board/\n');
+
+    const mock = await init(primary);
+
+    expect(mock.exitCode).toBe(1);
+    expect(await readdir(real)).toEqual(['.gitignore']);
+  });
+
+  test('stops where git would see the board through its real path, naming the fix', async () => {
+    const { primary, real } = await repositoryWithLinkedBoard('board');
+
+    const mock = await init(primary);
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stderr.text).toContain('Add a last line that holds only *');
+    expect(await readdir(real)).toEqual(['.gitignore']);
+  });
+});
+
+describe('lif init where only core.worktree names the primary checkout', () => {
+  test.each([false, true])(
+    'asks the repository of the board, inside another repository: %p',
+    async (enclosed) => {
+      const root = await temporaryDirectory();
+      const primary = join(root, 'outer', 'tree');
+      const store = join(root, 'store.git');
+      const linked = join(root, 'linked');
+      await mkdir(join(primary, '.lif'), { recursive: true });
+      await writeFile(join(primary, '.lif', '.gitignore'), 'notes.md\n');
+      if (enclosed) {
+        await runGit(root, 'init', '-q', 'outer');
+        await writeFile(join(root, 'outer', '.gitignore'), 'tree/\n');
+      }
+      await runGit(root, 'init', '-q', '--bare', store);
+      await runGit(store, 'config', 'core.bare', 'false');
+      await runGit(store, 'config', 'core.worktree', primary);
+      const dot = ['--git-dir', store, '--work-tree', primary];
+      await runGit(root, ...dot, 'commit', '-q', '--allow-empty', '-m', 'init');
+      await runGit(root, ...dot, 'worktree', 'add', '-q', linked);
+
+      const refused = await init(linked);
+
+      expect(refused.exitCode).toBe(1);
+      expect(refused.stderr.text).toContain('Add a last line that holds only *');
+      expect(await readdir(join(primary, '.lif'))).toEqual(['.gitignore']);
+
+      await writeFile(join(primary, '.lif', '.gitignore'), 'notes.md\n*\n');
+      const retried = await init(linked);
+
+      expect(retried.exitCode).toBe(0);
+    },
+  );
+});
+
+describe('removing a symbolic link at .lif/.gitignore', () => {
+  test('keeps a regular file that was saved over the link after lif saw it', async () => {
+    const directory = await temporaryDirectory();
+    const file = join(directory, '.gitignore');
+    await writeFile(file, '# saved just now\n');
+
+    await removeLink(file);
+
+    expect(await readFile(file, 'utf8')).toBe('# saved just now\n');
+    expect(await readdir(directory)).toEqual(['.gitignore']);
+  });
+
+  test('accepts that another run has removed it', async () => {
+    const directory = await temporaryDirectory();
+
+    await removeLink(join(directory, '.gitignore'));
+
+    expect(await readdir(directory)).toEqual([]);
   });
 });
 
