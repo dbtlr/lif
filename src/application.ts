@@ -1,4 +1,5 @@
 import { Application } from '@loomcli/core';
+import { agentHooks } from '@loomcli/plugins/agent-hooks';
 import { format } from '@loomcli/plugins/format';
 import { help } from '@loomcli/plugins/help';
 import { helpPage } from '@loomcli/plugins/help/views';
@@ -25,7 +26,17 @@ import { untag } from './untag';
 
 export const lif = new Application('lif', {
   description: 'A local task board that enforces project rules for coding agents.',
-  plugins: [help(), format(), interaction()],
+  plugins: [
+    help(),
+    format(),
+    interaction(),
+    // A resumed or forked session still holds the guide, so the hook does not run there.
+    agentHooks({
+      hooks: [
+        { event: 'SessionStart', matcher: 'startup|clear|compact', run: ['guide', '--hook'] },
+      ],
+    }),
+  ],
 })
   .command(init)
   .command(add)

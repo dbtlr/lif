@@ -31,6 +31,50 @@ the top folder, it creates a new board or finds the one that is there.
 Running `lif init` again preserves the config. It can also
 [relocate a database](../guides/storage.md#a-folder-becomes-a-git-repository).
 
+When `lif init` creates a board, and Claude Code or Codex on this machine
+lacks the [session-start hook](#hooks), lif also deals with the hook:
+
+- At a terminal, it asks `Teach new agent sessions this project's rules?`
+  The default is yes, which runs [`lif hooks install`](#hooks) and prints what
+  it did. No changes no agent settings.
+- With `--no-input` or no terminal, it changes no agent settings and prints:
+  ``New agent sessions are not taught this project's rules yet. Run `lif hooks
+  install` to teach them.``
+
+lif says nothing about hooks when no agent is missing the hook, when it finds
+no agent, on Windows, or when the board was already there. If lif cannot read
+the hook's state or add the hook, it warns, keeps the board, and names
+`lif hooks install`.
+
+## hooks
+
+```sh
+lif hooks install
+lif hooks status
+lif hooks uninstall --agent codex
+```
+
+These commands manage one hook in your user-level settings for Claude Code
+(`~/.claude/settings.json`) and Codex (`~/.codex/hooks.json`), or under
+`CLAUDE_CONFIG_DIR` and `CODEX_HOME` when they are set. The hook runs
+[`lif guide --hook`](#guide) when an agent session starts, is cleared, or is
+compacted, so the agent begins with the project's rules. In a project without
+a board it prints nothing. It does not run when a session is resumed or
+forked: that session keeps the earlier guide, so after a config change, have
+the agent run `lif guide`. The hook starts lif without the project's
+`bunfig.toml`, `.env`, and `tsconfig.json`, so those files cannot make it run
+the project's code. Like every lif command, it runs the `git` that your PATH
+finds first.
+
+`install` adds the hook to every agent it finds, leaves your other hooks as
+they are, and changes nothing the second time. `status` reports each agent's
+hook as `current`, `missing`, `stale`, or `modified`. `uninstall` removes only
+what `install` added. All three take `--agent claude` or `--agent codex`, and
+`--format json`. They work on Linux and macOS.
+
+Codex runs a new or changed hook only after you approve it once: start `codex`
+and open `/hooks`. lif cannot tell whether you have.
+
 ## add and edit
 
 ```sh

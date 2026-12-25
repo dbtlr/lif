@@ -39,6 +39,15 @@ different repository or reported an error.
 
 ```sh
 lif init --prefix app
+```
+
+If you have Claude Code or Codex, `lif init` may ask `Teach new agent sessions
+this project's rules?` Yes adds a [hook](reference/commands.md#hooks) to your
+own agent settings, which covers every project on your machine that has a
+board. This one is for practice, and the hook would run your build from this
+checkout, so No is a fine answer. You can run `lif hooks install` later.
+
+```sh
 lif add "Make reset links single-use"
 ```
 
