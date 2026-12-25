@@ -44,6 +44,19 @@ describe('lif note', () => {
     expect(await logOf(board)).toEqual([]);
   });
 
+  // A failure here would invite a retry, and the log would hold the note twice.
+  test('succeeds with a warning when --fields names a field the task does not hold', async () => {
+    const board = await boardWithTask();
+    const argv = ['note', '1', 'Found it.', '--format', 'json', '--fields', 'id,status'];
+
+    const mock = await runLif(board, argv);
+
+    expect(mock.exitCode).toBe(0);
+    expect(JSON.parse(mock.stdout.text)).toEqual({ id: 'lif-1' });
+    expect(mock.stderr.text).toContain('status');
+    expect(await logOf(board)).toMatchObject([{ note: 'Found it.' }]);
+  });
+
   test('refuses a task that is not on the board', async () => {
     const board = await boardWithTask();
 
