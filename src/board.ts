@@ -309,9 +309,10 @@ const hiddenBoardFrom = async (
   if (configured || around === undefined) {
     return undefined;
   }
-  // In an ordinary clone this is the board directory in use, which has no config here.
+  // In an ordinary clone this is the board directory in use. It had no config a moment ago, but
+  // another `lif init` can have written one since.
   const beside = join(around, BOARD_DIRECTORY);
-  return (await isFile(join(beside, CONFIG_FILE)))
+  return (await isFile(join(beside, CONFIG_FILE))) && !(await isSame(beside, used))
     ? { directory: beside, place: 'beside-git' }
     : undefined;
 };
