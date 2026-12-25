@@ -11,7 +11,9 @@ import { group } from './group';
 import { init } from './init';
 import { list } from './list';
 import { move } from './move';
+import { next } from './next';
 import { note } from './note';
+import { order } from './order';
 import { show } from './show';
 import { tag } from './tag';
 import { tags } from './tags';
@@ -26,6 +28,8 @@ export const lif = new Application('lif', {
   .command(add)
   .command(show)
   .command(list)
+  .command(next)
+  .command(order)
   .command(edit)
   .command(move)
   .command(note)

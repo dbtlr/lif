@@ -1,21 +1,11 @@
 /** Groups as text: the outline of `lif tree`, and the record of one group. */
-import { escapeControlCharacters } from '@loomcli/core';
 import type { View, ViewContext } from '@loomcli/core';
 import { records } from '@loomcli/plugins/records';
 
+import { firstLineOf, padding, widest, widthOf } from './layout';
 import type { Group, Outline, Progress } from './outline';
 import { groupRefText, printedLine, printedText, stateText } from './task';
 import type { GroupRef, Task } from './task';
-
-/** The columns a line of text takes, as `printedLine` shows it and before any style. */
-const widthOf = (text: string): number =>
-  Bun.stringWidth(escapeControlCharacters(text.replaceAll('\t', '  ')));
-
-const widest = (texts: readonly string[]): number =>
-  texts.reduce((width, text) => Math.max(width, widthOf(text)), 0);
-
-const padding = (text: string, width: number): string =>
-  ' '.repeat(Math.max(0, width - widthOf(text)));
 
 const progressText = ({ active, done, dropped, open, unknown }: Progress): string => {
   const counts: (readonly [number, string])[] = [
@@ -83,7 +73,7 @@ const printedLines = (lines: readonly Line[], context: ViewContext): string[] =>
 
 /** The first line of a group's direction that has text, set where the group's name starts. */
 const directionLines = ({ direction, id }: Group, indent: string): Line[] => {
-  const first = direction?.split(/\r\n|[\n\r]/).find((line) => line.trim() !== '');
+  const first = direction === null ? undefined : firstLineOf(direction);
   return first === undefined
     ? []
     : [{ direction: first, indent: `${indent}${' '.repeat(widthOf(id) + 2)}` }];

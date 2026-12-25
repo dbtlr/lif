@@ -51,6 +51,8 @@ first task. Its initial state is `todo`. The board stays out of Git. Run
 An agent working in this clone can use the same commands from any of its
 [worktrees](guides/storage.md). Give it the task ID and ask it to read
 the task, start work, and leave a note when the fix is ready for review.
+Without an ID, it can ask [`lif next`](reference/commands.md#next-and-order)
+what is ready. That command lists the tasks in the order you set.
 
 ```sh
 lif show app-1

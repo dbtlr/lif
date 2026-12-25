@@ -41,7 +41,8 @@ Put a task you already have in a group with `lif edit app-1 --group g2`.
 
 ## Say where a group is headed
 
-The order of tasks says what comes first. It cannot say why, or what may give
+The [order of tasks](../reference/commands.md#next-and-order) says what comes
+first. It cannot say why, or what may give
 way. A direction holds that.
 
 ```sh
