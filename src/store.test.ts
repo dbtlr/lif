@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite';
 import { describe, expect, test } from 'bun:test';
-import { chmod, copyFile, link, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, link, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import type { Board } from './board';
@@ -219,6 +219,71 @@ describe('the store', () => {
     expect(mock.exitCode).toBe(1);
     expect(mock.stderr.text).toContain(file);
     expect(mock.stderr.text).not.toContain('Something went wrong');
+  });
+});
+
+/** A board with one task whose database file is then spoiled by `spoil`. */
+const spoiled = async (spoil: (file: string) => Promise<void>) => {
+  const root = await temporaryDirectory();
+  await runLif(root, ['init', '--prefix', 'lif']);
+  await runLif(root, ['add', 'First']);
+  const file = join(root, '.lif', 'lif.db');
+  const database = new Database(file);
+  database.run('PRAGMA journal_mode = DELETE');
+  database.close();
+  await spoil(file);
+  return { file, root };
+};
+
+/** Keeps the first page, which holds the schema, and spoils every other one. */
+const spoilPages = async (file: string) => {
+  const bytes = await readFile(file);
+  await writeFile(file, bytes.fill(255, 4096));
+};
+
+/** Puts a database with no tables in its place. */
+const dropTables = async (file: string) => {
+  await rm(file);
+  const database = new Database(file, { create: true });
+  database.run(`PRAGMA user_version = ${MIGRATIONS.length}`);
+  database.close();
+};
+
+describe('a damaged database', () => {
+  test.each(
+    [
+      ['list'],
+      ['show', '1'],
+      ['tags'],
+      ['next'],
+      ['tree'],
+      ['direction'],
+      ['group', 'show', 'g1'],
+    ].flatMap((argv) => [
+      { argv, spoil: spoilPages },
+      { argv, spoil: dropTables },
+    ]),
+  )('is named by lif $argv after $spoil.name', async ({ argv, spoil }) => {
+    const { file, root } = await spoiled(spoil);
+
+    const mock = await runLif(root, argv);
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stderr.text).toContain(`${file} is damaged`);
+    expect(mock.stderr.text).not.toContain('Let lif write the folder');
+  });
+
+  test('is named by a write, and when the file is no database at all', async () => {
+    const pages = await spoiled(spoilPages);
+    const text = await spoiled((file) =>
+      writeFile(file, 'not a database, but long enough to read'.repeat(9)),
+    );
+
+    const written = await runLif(pages.root, ['add', 'Second']);
+    const read = await runLif(text.root, ['list']);
+
+    expect(written.stderr.text).toContain(`${pages.file} is damaged (SQLITE_CORRUPT`);
+    expect(read.stderr.text).toContain(`${text.file} is damaged (SQLITE_NOTADB`);
   });
 });
 

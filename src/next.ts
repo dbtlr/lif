@@ -9,7 +9,7 @@ import { readDependencies, unmetIn, waitsOnText } from './dependencies';
 import type { Dependency } from './dependencies';
 import { readProjectDirection } from './directions';
 import { firstLineOf, padding, widest } from './layout';
-import { openBoard } from './store';
+import { openBoard, read } from './store';
 import { describeTask, printedLine } from './task';
 import type { Task } from './task';
 import { listTasks } from './tasks';
@@ -30,11 +30,11 @@ export type Next = {
 
 /** The answer, read in one transaction so that all of it is from the same moment. */
 const readNext = (database: Database, config: Config): Next => {
-  const { dependencies, direction, stored } = database.transaction(() => ({
+  const { dependencies, direction, stored } = read(database, () => ({
     dependencies: readDependencies(database, config),
     direction: readProjectDirection(database),
     stored: listTasks(database),
-  }))();
+  }));
   const tasks = stored.map((task) => describeTask(config, task));
   const open = tasks
     .filter(({ kind }) => kind === 'open')

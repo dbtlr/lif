@@ -12,6 +12,7 @@ import type { Fit } from './group-rule';
 import { listGroups } from './groups';
 import type { StoredGroup } from './groups';
 import { formatGroupId } from './id';
+import { read } from './store';
 import { describeTask } from './task';
 import type { GroupRef, Task } from './task';
 import { listTasks } from './tasks';
@@ -149,11 +150,11 @@ export const buildOutline = (
 
 /** The outline of the board, read in one transaction so that all of it is from the same moment. */
 export const readOutline = (database: Database, config: Config): Outline => {
-  const { dependencies, groups, tasks } = database.transaction(() => ({
+  const { dependencies, groups, tasks } = read(database, () => ({
     dependencies: readDependencies(database, config),
     groups: listGroups(database),
     tasks: listTasks(database),
-  }))();
+  }));
   const described = tasks.map((stored) => {
     const task = describeTask(config, stored);
     const waitsOn = isFinishedTask(task) ? [] : unmetIn(dependencies.get(task.number));

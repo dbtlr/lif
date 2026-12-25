@@ -1,7 +1,7 @@
 import { Command } from '@loomcli/core';
 import { table } from '@loomcli/plugins/table';
 
-import { openBoard } from './store';
+import { openBoard, read } from './store';
 import { printedLine } from './task';
 import { countTags } from './task-tags';
 
@@ -37,10 +37,12 @@ export const tags = new Command('tags', {
     const { out } = context;
     const { config, database } = await openBoard(context);
     try {
-      const rows = countTags(database, [...config.tags.keys()]).map(({ count, name }) => {
-        const known = config.tags.get(name);
-        return { count, known: known !== undefined, means: known?.means ?? null, name };
-      });
+      const rows = read(database, () => countTags(database, [...config.tags.keys()])).map(
+        ({ count, name }) => {
+          const known = config.tags.get(name);
+          return { count, known: known !== undefined, means: known?.means ?? null, name };
+        },
+      );
       await out.results(rows);
     } finally {
       database.close();
