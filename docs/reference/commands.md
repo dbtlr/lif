@@ -30,10 +30,14 @@ lif edit app-1 --title "Reject reused reset links"
 ```
 
 `add` creates a task in the initial state and prints its ID. Pass `--tag`
-once per tag. Wherever a command takes an ID, you can give the number
-alone. The examples use the first task on a board with prefix `app`.
+once per tag. Wherever a command takes a task ID, you can give the
+number alone. The examples use the first task on a board with prefix `app`.
 
-`edit` takes `--title`, `--body`, or both. Use a single line for the title.
+`edit` takes at least one of `--title`, `--body`, `--group`, and
+`--no-group`. Use a single line for the title.
+
+`add --group g3` and `edit --group g3` put the task in a [group](#group),
+and `edit --no-group` takes it out. A task is in at most one group.
 
 ## show and list
 
@@ -43,7 +47,8 @@ lif list --kind active --state todo
 lif list --all --tag bug --tag area:cli
 ```
 
-`show` prints the task and its log, with the oldest entry first.
+`show` prints the task, its group when it has one, and its log, with the
+oldest entry first.
 
 `list` prints tasks in order. By default, it omits tasks whose state has
 kind `done` or `dropped`.
@@ -56,6 +61,55 @@ kind `done` or `dropped`.
 
 For example, the first filtered list includes both active tasks and tasks
 in `todo`. The second includes finished tasks if they carry both tags.
+
+## group
+
+```sh
+lif group add "Launch" --level initiative
+lif group add "Billing" --level phase --in g1
+lif group show g1
+lif group edit g2 --name "Payments"
+lif group remove g2
+```
+
+These commands use the [levels the config defines](../guides/groups.md).
+A group ID is written `app-g3`, or `g3`. A number alone is not a group ID,
+and a group ID is never used again.
+
+`add` needs `--level`. A group of the outermost level has no parent. A
+group of any other level needs `--in` with a group of the level directly
+above.
+
+`show` prints the group, its progress, and the groups and tasks directly in
+it, finished ones included.
+
+`edit` takes at least one of `--name`, `--in`, and `--level`. With `--in` or
+`--level`, the result must fit the config, and no group under this one may
+stop fitting. An edit to the outermost level without `--in` clears the
+parent.
+
+`remove` refuses a group that holds tasks, finished ones included. With
+`--force`, it puts those tasks in the parent group, or in no group, and
+prints where each one is. A group that holds groups is refused even with
+`--force`.
+
+## tree
+
+```sh
+lif tree
+lif tree --all
+```
+
+Prints each group with its progress, the groups and tasks in it, and then
+the tasks in no group under `No group`. Progress counts the tasks beneath a
+group by kind, nested groups included, and counts a task whose state the
+config no longer defines as `not in the config`.
+
+Without `--all`, finished tasks and [finished groups](../glossary.md) are
+left out. A finished group stays when it holds a group that is not finished,
+such as one with no tasks yet. Groups under one parent are sorted by their
+first unfinished task in the order of the board. Groups with no unfinished
+task come last, in order of creation.
 
 ## move and note
 
@@ -104,6 +158,12 @@ Add `--format json` to any task command. For example, `lif show 1 --format json`
 includes the task’s `log`. Each entry has a timestamp (`at`), the states
 (`from` and `to`), and a `note`. A note alone has null values for both states.
 A move without a note has a null `note`.
+
+A task's `group` holds the group's `id` and `name`, or is null. `group add`,
+`group edit`, and `group show` return a group with its `progress`, `groups`,
+and `tasks`. Its `fit` is `fits`, `unknown-level`, or `wrong-parent`, and
+`parentLevel` names the level the config wants of its parent. `tree` returns
+`groups`, nested in the same form, and the `tasks` in no group.
 
 Use `-` to read UTF-8 text from a pipe with `add --body`, `edit --body`,
 `move --note`, or in place of the text for `note`.

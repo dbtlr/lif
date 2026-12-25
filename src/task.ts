@@ -3,8 +3,11 @@ import type { StandardSchemaV1, View, ViewContext } from '@loomcli/core';
 import { records } from '@loomcli/plugins/records';
 
 import type { Config, Kind } from './config';
-import { formatId } from './id';
+import { formatGroupId, formatId } from './id';
 import type { StoredTask } from './tasks';
+
+/** A group as another record names it. */
+export type GroupRef = { readonly id: string; readonly name: string };
 
 /** A task as the commands answer it, and as `--format json` prints it. */
 export type Task = {
@@ -19,6 +22,8 @@ export type Task = {
   readonly createdAt: string;
   /** Sorted by name, and empty when the task has none. */
   readonly tags: readonly string[];
+  /** `null` when the task is in no group. */
+  readonly group: GroupRef | null;
 };
 
 /** One entry of a task's log: a note, a move, or both. */
@@ -42,6 +47,10 @@ export class UnknownTaskError extends FatalError {
 export const describeTask = (config: Config, stored: StoredTask): Task => ({
   body: stored.body,
   createdAt: stored.createdAt,
+  group:
+    stored.group === null
+      ? null
+      : { id: formatGroupId(config.prefix, stored.group.number), name: stored.group.name },
   id: formatId(config.prefix, stored.number),
   kind: config.states.get(stored.state)?.kind ?? null,
   number: stored.number,
@@ -88,13 +97,18 @@ type Fields = {
   readonly id: string;
   readonly title: string;
   readonly state: Task;
+  readonly group: GroupRef | null;
   readonly tags: readonly string[];
   readonly created: string;
   readonly body: string;
 };
 
-/** The record of a task, with a line for its tags only when it has some. */
-const layout = (tagged: boolean) =>
+/** A group as a record names it: its ID, then its name. */
+export const groupRefText = ({ id, name }: GroupRef, context: ViewContext): string =>
+  `${id}  ${printedLine(name, context)}`;
+
+/** The record of a task, with lines for its group and its tags only when it has them. */
+const layout = ({ grouped, tagged }: { readonly grouped: boolean; readonly tagged: boolean }) =>
   records<Fields>({
     fields: [
       'id',
@@ -106,6 +120,15 @@ const layout = (tagged: boolean) =>
             : `${stateText(task, context)} (${task.kind})`,
         key: 'state',
       },
+      ...(grouped
+        ? [
+            {
+              format: (group: GroupRef | null, _: Fields, context: ViewContext) =>
+                group === null ? '' : groupRefText(group, context),
+              key: 'group' as const,
+            },
+          ]
+        : []),
       ...(tagged
         ? [
             {
@@ -121,15 +144,12 @@ const layout = (tagged: boolean) =>
     identifier: 'id',
   });
 
-const tagged = layout(true);
-const untagged = layout(false);
-
 /** One task as a record. */
 export const taskRecord: View<Task> = {
   render: (task, context) => {
-    const { body, createdAt: created, id, tags, title } = task;
-    const view = tags.length === 0 ? untagged : tagged;
-    return view.row({ body, created, id, state: task, tags, title }, 0, context);
+    const { body, createdAt: created, group, id, tags, title } = task;
+    const view = layout({ grouped: group !== null, tagged: tags.length > 0 });
+    return view.row({ body, created, group, id, state: task, tags, title }, 0, context);
   },
 };
 
@@ -154,22 +174,26 @@ export const loggedTaskRecord: View<LoggedTask> = {
   },
 };
 
-const titleIssue = (title: string): string | undefined => {
-  if (title === '') {
-    return 'Expected a title that is not empty.';
+const lineIssue = (noun: string, text: string): string | undefined => {
+  if (text === '') {
+    return `Expected a ${noun} that is not empty.`;
   }
-  return /[\n\r\u2028\u2029]/.test(title) ? 'Expected a title of one line.' : undefined;
+  return /[\n\r\u2028\u2029]/.test(text) ? `Expected a ${noun} of one line.` : undefined;
 };
 
-/** Trims a title and checks that one line of text is left. */
-export const validTitle: StandardSchemaV1<string, string> = {
+/** Trims a value and checks that one line of text is left, naming it `noun` in the failure. */
+const oneLine = (noun: string): StandardSchemaV1<string, string> => ({
   '~standard': {
     validate: (value) => {
-      const title = String(value).trim();
-      const message = titleIssue(title);
-      return message === undefined ? { value: title } : { issues: [{ message }] };
+      const text = String(value).trim();
+      const message = lineIssue(noun, text);
+      return message === undefined ? { value: text } : { issues: [{ message }] };
     },
     vendor: 'lif',
     version: 1,
   },
-};
+});
+
+export const validTitle = oneLine('title');
+
+export const validGroupName = oneLine('name');

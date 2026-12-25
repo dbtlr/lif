@@ -103,10 +103,26 @@ describe('a valid config', () => {
     expect('config' in answer && answer.config.states.get('done')?.kind).toBe('open');
   });
 
-  test('leaves the value of groups unread', () => {
-    const answer = parseConfig(`${lines(...VALID)}groups: 3\n`);
+  test('reads the group levels, outermost first', () => {
+    const answer = parseConfig(
+      lines(
+        ...VALID,
+        'groups:',
+        '  - { level: initiative, means: "An outcome." }',
+        '  - { level: phase, means: "A step." }',
+      ),
+    );
 
-    expect(answer).toHaveProperty('config');
+    expect('config' in answer && answer.config.levels).toEqual([
+      { means: 'An outcome.', name: 'initiative' },
+      { means: 'A step.', name: 'phase' },
+    ]);
+  });
+
+  test.each(['', 'groups:', 'groups: []'])('has a flat board with %j', (line) => {
+    const answer = parseConfig(lines(...VALID, line));
+
+    expect('config' in answer && answer.config.levels).toEqual([]);
   });
 });
 
@@ -480,5 +496,32 @@ describe('the refusal of an undefined state', () => {
     );
 
     expect(undefinedState).toEqual({ line: 3, message: 'No state is named "todo".' });
+  });
+});
+
+describe('a fault in the group levels', () => {
+  const withGroups = (...items: string[]) => lines(...VALID, 'groups:', ...items);
+
+  test.each([
+    ['a value that is not a list', `${lines(...VALID)}groups: 3\n`, 9, '"groups"'],
+    ['an item that is not a mapping', withGroups('  - phase'), 10, '"level"'],
+    ['a missing level', withGroups('  - { means: "A step." }'), 10, '"level"'],
+    ['a bad name', withGroups('  - { level: Phase, means: "A step." }'), 10, '"Phase"'],
+    ['a missing means', withGroups('  - { level: phase }'), 10, '"means"'],
+    ['an unknown key', withGroups('  - { level: phase, means: a, x: 1 }'), 10, '"x"'],
+    [
+      'a repeated level',
+      withGroups('  - { level: phase, means: a }', '  - { level: phase, means: b }'),
+      11,
+      'twice',
+    ],
+  ])('reports %s on its line', (_, text, line, word) => {
+    expectFault(text, line, word);
+  });
+
+  test('reports every fault at once', () => {
+    expect(faultsOf(withGroups('  - { level: A }', '  - 3')).map(({ line }) => line)).toEqual([
+      10, 10, 11,
+    ]);
   });
 });

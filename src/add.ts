@@ -1,7 +1,10 @@
 import { Command } from '@loomcli/core';
 
 import { bodyFrom } from './body';
-import { openBoard } from './store';
+import { foundGroup } from './group-rule';
+import { listGroups } from './groups';
+import { parseGroupId } from './id';
+import { openBoard, write } from './store';
 import { validTag } from './tag-rule';
 import { describeTask, validTitle } from './task';
 import type { Task } from './task';
@@ -23,6 +26,7 @@ export const add = new Command('add', { description: 'Create a task.' })
     type: 'string',
     validate: validTag,
   })
+  .option('group', { description: 'The group to put the task in, such as g3.', type: 'string' })
   .result<Task>({
     views: { text: { render: ({ id }) => `Created ${id}\n` } },
   })
@@ -33,11 +37,19 @@ export const add = new Command('add', { description: 'Create a task.' })
     const body = await bodyFrom(options.body ?? '', host);
     const { config, database } = await openBoard(context);
     try {
-      const task = createTask(database, {
-        body,
-        state: config.initial,
-        tags: options.tag,
-        title: args.title,
+      const group = options.group === undefined ? null : parseGroupId(config.prefix, options.group);
+      // One transaction, so that the group is still there when the task goes in it.
+      const task = write(database, () => {
+        if (group !== null) {
+          foundGroup(config, listGroups(database), group);
+        }
+        return createTask(database, {
+          body,
+          group,
+          state: config.initial,
+          tags: options.tag,
+          title: args.title,
+        });
       });
       await out.results(describeTask(config, task));
     } finally {

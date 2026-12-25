@@ -78,7 +78,35 @@ describe('the store', () => {
     expect(tasks).toEqual([{ title: 'Kept' }]);
     expect(log).toEqual([{ note: 'Noted' }]);
     expect(tags).toEqual([]);
-    expect(versionOf(board.database)).toBe(3);
+    expect(versionOf(board.database)).toBe(MIGRATIONS.length);
+  });
+
+  test('adds the groups to a database at version 3, and keeps its tasks, log, and tags', async () => {
+    const board = await boardIn();
+    await mkdir(dirname(board.database));
+    const old = new Database(board.database, { create: true });
+    for (const migration of MIGRATIONS.slice(0, 3)) {
+      old.run(migration);
+    }
+    old.run(
+      "INSERT INTO task (title, state, position, created_at) VALUES ('Kept', 'todo', 1, '2026-01-01T00:00:00.000Z')",
+    );
+    old.run("INSERT INTO log (task, at, note) VALUES (1, '2026-01-02T00:00:00.000Z', 'Noted')");
+    old.run("INSERT INTO tag (task, name) VALUES (1, 'bug')");
+    old.run('PRAGMA user_version = 3');
+    old.close();
+
+    const database = await openStore(board);
+    const tasks = database.query('SELECT title, group_number FROM task').all();
+    const log = database.query('SELECT note FROM log').all();
+    const tags = database.query('SELECT name FROM tag').all();
+    const groups = database.query('SELECT * FROM task_group').all();
+    database.close();
+
+    expect(tasks).toEqual([{ group_number: null, title: 'Kept' }]);
+    expect(log).toEqual([{ note: 'Noted' }]);
+    expect(tags).toEqual([{ name: 'bug' }]);
+    expect(groups).toEqual([]);
   });
 
   test('changes nothing when it opens a database again', async () => {

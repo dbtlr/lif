@@ -42,6 +42,7 @@ export const KINDS = ['open', 'active', 'done', 'dropped'] as const;
 export type Kind = (typeof KINDS)[number];
 export type State = { readonly name: string; readonly kind: Kind; readonly means: string };
 export type KnownTag = { readonly name: string; readonly means: string };
+export type Level = { readonly name: string; readonly means: string };
 export type Config = {
   readonly prefix: string;
   /** The state a new task starts in. */
@@ -50,12 +51,17 @@ export type Config = {
   readonly states: ReadonlyMap<string, State>;
   /** The states a task may move to from each state. A state with no entry has no moves. */
   readonly moves: ReadonlyMap<string, readonly string[]>;
+  /** The group levels, outermost first. A flat board has none. */
+  readonly levels: readonly Level[];
   /** The known tags by name, in the order the file lists them. */
   readonly tags: ReadonlyMap<string, KnownTag>;
 };
 export type ConfigFault = { readonly line: number; readonly message: string };
 
-const STATE_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
+// State names and level names follow one rule.
+const NAME = /^[a-z][a-z0-9_-]{0,31}$/;
+const NAME_RULE =
+  '1 to 32 characters, lowercase letters, digits, "_", and "-", starting with a letter.';
 
 /** A parsed file, and the faults found in it so far. */
 type Source = {
@@ -189,12 +195,8 @@ const readMeans = (
 };
 
 const readState = (source: Source, name: string, entry: Entry): State | undefined => {
-  if (!STATE_NAME.test(name)) {
-    report(
-      source,
-      entry.line,
-      `${quoted(name)} is not a state name. A state name is 1 to 32 characters, lowercase letters, digits, "_", and "-", starting with a letter.`,
-    );
+  if (!NAME.test(name)) {
+    report(source, entry.line, `${quoted(name)} is not a state name. A state name is ${NAME_RULE}`);
   }
   const subject = `State ${quoted(name)}`;
   const fields = entriesOf(
@@ -237,7 +239,7 @@ const readStates = (source: Source, lifecycle: Entry, fields: Entries) => {
 const checkDefined = (source: Source, line: number, name: string, names: readonly string[]) => {
   if (names.length > 0 && !names.includes(name)) {
     // A name that breaks the name rule has a fault of its own, so it is not offered here.
-    const valid = names.filter((defined) => STATE_NAME.test(defined));
+    const valid = names.filter((defined) => NAME.test(defined));
     const advice = valid.length > 0 ? ` Use one of: ${valid.join(', ')}.` : '';
     report(source, line, `No state is named ${quoted(name)}.${advice}`);
   }
@@ -360,6 +362,64 @@ const readTags = (source: Source, top: Entries): ReadonlyMap<string, KnownTag> =
   return tags;
 };
 
+const readLevelName = (source: Source, line: number, fields: Entries): string | undefined => {
+  const value = fields.get('level')?.value;
+  const name = value && textOf(value);
+  if (name !== undefined && NAME.test(name)) {
+    return name;
+  }
+  if (value === undefined) {
+    report(source, line, 'A group level needs "level", its name.');
+  } else if (value.node !== undefined) {
+    const problem = name === undefined ? 'The value of "level"' : quoted(name);
+    report(source, value.line, `${problem} is not a level name. A level name is ${NAME_RULE}`);
+  }
+  return undefined;
+};
+
+/** One item of `groups`. `seen` holds the names of the levels before it. */
+const readLevel = (source: Source, item: Value, seen: Set<string>): Level | undefined => {
+  const expected = 'Each item of "groups" must be a mapping with "level" and "means".';
+  const fields = entriesOf(source, item, expected);
+  if (fields === undefined) {
+    return undefined;
+  }
+  refuseUnknownKeys(source, fields, ['level', 'means']);
+  const name = readLevelName(source, item.line, fields);
+  const subject = name === undefined ? 'A group level' : `Group level ${quoted(name)}`;
+  const means = readMeans(source, subject, item.line, fields);
+  if (name !== undefined && seen.has(name)) {
+    report(
+      source,
+      fields.get('level')?.line ?? item.line,
+      `The level ${quoted(name)} is listed twice. Remove one.`,
+    );
+    return undefined;
+  }
+  if (name !== undefined) {
+    seen.add(name);
+  }
+  return name === undefined || means === undefined ? undefined : { means, name };
+};
+
+/** The group levels. A missing or empty value means a flat board. */
+const readLevels = (source: Source, top: Entries): readonly Level[] => {
+  const value = top.get('groups')?.value;
+  if (value === undefined || (isScalar(value.node) && value.node.value === null)) {
+    return [];
+  }
+  if (!isSeq(value.node)) {
+    if (value.node !== undefined) {
+      report(source, value.line, 'The value of "groups" must be a list of group levels.');
+    }
+    return [];
+  }
+  const seen = new Set<string>();
+  return value.node.items.flatMap(
+    (item) => readLevel(source, valueOf(source, item, value.line), seen) ?? [],
+  );
+};
+
 /** The text of the key that starts at `offset`. */
 const keyAt = (document: Document, offset: number): string => {
   let found = '';
@@ -444,6 +504,7 @@ export const parseConfig = (
   const config = {
     prefix: readPrefix(source, top),
     ...readLifecycle(source, top),
+    levels: readLevels(source, top),
     tags: readTags(source, top),
   };
   return source.faults.length > 0

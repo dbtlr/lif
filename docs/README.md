@@ -6,6 +6,7 @@ board, and follow a task from `todo` to `done`.
 | I want to… | Start here |
 | --- | --- |
 | Change which moves an agent can make | [Configure the lifecycle](guides/lifecycle.md) |
+| Organize tasks into larger pieces of work | [Group tasks under levels](guides/groups.md) |
 | See what happened to a task | [Read the task and its log](reference/commands.md#show-and-list) |
 | Find tasks by state, kind, or tag | [Filter the list](reference/commands.md#show-and-list) |
 | Explain the tags my project uses | [Define known tags](reference/commands.md#tag-untag-and-tags) |
