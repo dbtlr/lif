@@ -62,6 +62,49 @@ kind `done` or `dropped`.
 For example, the first filtered list includes both active tasks and tasks
 in `todo`. The second includes finished tasks if they carry both tags.
 
+## next and order
+
+```sh
+lif next
+lif order app-7 --top
+lif order app-7 --before app-12
+```
+
+`next` lists what is ready: every task whose state has kind `open`, in the
+order of the board, with the name of its group. When the project has a
+[direction](#direction), its first line with text is printed above, after `>`.
+
+```text
+> Ship billing by the end of the month.
+
+Ready
+  app-7   Invoice email       Billing
+  app-12  Fix typo in footer
+Needs a move to a valid state
+  app-6   Rename the logo     review is not in the config
+```
+
+A task whose state the config no longer defines is never ready. It is listed
+under `Needs a move to a valid state`, and [`move`](#move-and-note) takes it
+to any defined state. A section with no task is left out, and with neither
+section `next` prints `No task is ready.`
+
+The board has one order for all its tasks. A new task goes to the end.
+`order` puts one task elsewhere, and the others keep their order among
+themselves. It takes exactly one of these options.
+
+| Option | Where the task goes |
+| --- | --- |
+| `--top` | Before every other task. |
+| `--bottom` | After every other task. |
+| `--before TASK` | Just before that task. |
+| `--after TASK` | Just after that task. |
+
+Only `order` changes the order. A task keeps its place through every move, so
+a reopened task is where it was. Finished tasks have a place too, and can be
+ordered or named. A task cannot go beside itself. The log records nothing
+about order.
+
 ## group
 
 ```sh
@@ -111,8 +154,9 @@ the group line, after `>`.
 Without `--all`, finished tasks and [finished groups](../glossary.md) are
 left out. A finished group stays when it holds a group that is not finished,
 such as one with no tasks yet. Groups under one parent are sorted by their
-first unfinished task in the order of the board. Groups with no unfinished
-task come last, in order of creation.
+first unfinished task in the order of the board, so
+[`lif order`](#next-and-order) changes their order too. Groups with no
+unfinished task come last, in order of creation.
 
 ## direction
 
@@ -196,7 +240,9 @@ A task's `group` holds the group's `id` and `name`, or is null. `group add`,
 and `tasks`. Its `fit` is `fits`, `unknown-level`, or `wrong-parent`, and
 `parentLevel` names the level the config wants of its parent. Its `direction`
 is the whole text, or null. `direction` returns the `group` ID, null for the
-project, and the `direction`, or null. `tree` returns
+project, and the `direction`, or null. `next` returns the whole `direction`,
+or null, and two lists of tasks in the form `list` uses: `ready` and
+`needsMove`. `order` returns the task it placed. `tree` returns
 `groups`, nested in the same form, and the `tasks` in no group.
 
 Use `-` to read UTF-8 text from a pipe with `add --body`, `edit --body`,

@@ -109,6 +109,46 @@ export const listTasks = (
     .map(fromRow);
 };
 
+/** Where in the order of the board a task is to go. */
+export type Place =
+  | { readonly at: 'top' | 'bottom' }
+  | { readonly at: 'before' | 'after'; readonly task: number };
+
+/** Pure: `numbers` with `number` taken out and put at `place`, the others in the order they were. */
+const reordered = (numbers: readonly number[], number: number, place: Place): number[] => {
+  const others = numbers.filter((other) => other !== number);
+  if (!('task' in place)) {
+    return place.at === 'top' ? [number, ...others] : [...others, number];
+  }
+  const beside = others.indexOf(place.task) + (place.at === 'after' ? 1 : 0);
+  return others.toSpliced(beside, 0, number);
+};
+
+/**
+ * Puts a task at `place`, renumbering the positions that this changes. The caller holds the write
+ * lock and has checked that the task is on the board, as has `place.task`, which is another one.
+ */
+export const placeTask = (database: Database, number: number, place: Place): void => {
+  const tasks = database
+    .query<{ number: number; position: number }, []>(
+      `SELECT number, position FROM task ORDER BY position, number`,
+    )
+    .all();
+  const numbers = tasks.map((task) => task.number);
+  const wanted = reordered(numbers, number, place);
+  // A run that leaves the task where it is writes nothing.
+  if (wanted.every((other, index) => other === numbers[index])) {
+    return;
+  }
+  const positions = new Map(tasks.map((task) => [task.number, task.position]));
+  const update = database.query(`UPDATE task SET position = ? WHERE number = ?`);
+  for (const [index, other] of wanted.entries()) {
+    if (positions.get(other) !== index + 1) {
+      update.run(index + 1, other);
+    }
+  }
+};
+
 /**
  * Changes what is given of the title, the body, and the group, where a `null` group takes the task
  * out of its group. Answers `undefined` when there is no such task.
