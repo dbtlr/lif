@@ -7,7 +7,9 @@ import { text } from '@loomcli/prompts';
 import { hiddenFromGit, resolveBoard } from './board';
 import type { Board, BoardHost } from './board';
 import { codeOf, defaultConfig } from './config';
+import { isSymbolicLink } from './files';
 import { prefixFrom, validPrefix } from './prefix';
+import { refuseSplitBoard } from './refusals';
 import { offerRelocation, shownPath } from './store';
 import type { BoardContext } from './store';
 
@@ -50,15 +52,6 @@ const publish = async (
     throw error;
   } finally {
     await rm(temporary, { force: true });
-  }
-};
-
-const isSymbolicLink = async (path: string): Promise<boolean> => {
-  try {
-    const found = await lstat(path);
-    return found.isSymbolicLink();
-  } catch {
-    return false;
   }
 };
 
@@ -170,6 +163,7 @@ export const init = new Command('init', { description: 'Create the board for thi
   .action(async (context) => {
     const { host, interactive, options, out } = context;
     const board = await resolveBoard(host);
+    await refuseSplitBoard(board, { creating: true });
     const config = join(board.directory, 'config.yaml');
     const alreadyExists = `A board already exists at ${shownPath(board.directory, context)}. Nothing changed.`;
     // A board directory without a config is left by an `init` that failed, so it is completed.

@@ -11,6 +11,7 @@ import {
   repositoryWithWorktree,
   runGit,
   runLif,
+  separateGitDirectory,
   snapshot,
   temporaryDirectory,
 } from './testing';
@@ -363,6 +364,7 @@ describe('lif init where only core.worktree names the primary checkout', () => {
       const store = join(root, 'store.git');
       const linked = join(root, 'linked');
       await mkdir(join(primary, '.lif'), { recursive: true });
+      await writeFile(join(primary, '.git'), `gitdir: ${store}\n`);
       await writeFile(join(primary, '.lif', '.gitignore'), 'notes.md\n');
       if (enclosed) {
         await runGit(root, 'init', '-q', 'outer');
@@ -387,6 +389,38 @@ describe('lif init where only core.worktree names the primary checkout', () => {
       expect(retried.exitCode).toBe(0);
     },
   );
+});
+
+describe('lif init where git does not record the primary checkout', () => {
+  test('stops, creates nothing, and gives the command that records it', async () => {
+    const { linked, primary } = await separateGitDirectory();
+
+    const refused = await init(primary, '--prefix', 'demo');
+
+    expect(refused.exitCode).toBe(1);
+    expect(refused.stderr.text).toContain(
+      `git config core.worktree '${primary.replace("'", String.raw`'\''`)}'`,
+    );
+    expect(await readdir(primary)).toEqual(['.git']);
+
+    await runGit(primary, 'config', 'core.worktree', primary);
+    const created = await init(linked, '--prefix', 'demo');
+
+    expect(created.exitCode).toBe(0);
+    expect(await configIn(primary)).toBe(DEFAULT_CONFIG);
+  });
+
+  test('leaves a board that is already there in use', async () => {
+    const { primary } = await separateGitDirectory();
+    await mkdir(join(primary, '.lif'));
+    await writeFile(join(primary, '.lif', 'config.yaml'), DEFAULT_CONFIG);
+
+    const again = await init(primary);
+    const added = await runLif(primary, ['add', 'Still works']);
+
+    expect(again.stdout.text).toContain('A board already exists');
+    expect(added.exitCode).toBe(0);
+  });
 });
 
 describe('removing a symbolic link at .lif/.gitignore', () => {

@@ -5,7 +5,13 @@ import { join } from 'node:path';
 import { Application } from '@loomcli/core';
 
 import { requireBoard, resolveBoard } from './board';
-import { mockIn, repositoryWithWorktree, runGit, temporaryDirectory } from './testing';
+import {
+  mockIn,
+  repositoryWithWorktree,
+  runGit,
+  separateGitDirectory,
+  temporaryDirectory,
+} from './testing';
 
 /** What the resolver answers in `cwd`, asked from an action as a command asks it. */
 const resolveIn = async (cwd: string, env: Record<string, string> = {}) => {
@@ -21,6 +27,7 @@ const resolveIn = async (cwd: string, env: Record<string, string> = {}) => {
 
 /** What a repository whose primary checkout is `primary` resolves to before it has a board. */
 const inRepository = (primary: string) => ({
+  configured: false,
   database: join(primary, '.git', 'lif', 'lif.db'),
   databaseHome: join(primary, '.git', 'lif', 'lif.db'),
   directory: join(primary, '.lif'),
@@ -29,6 +36,7 @@ const inRepository = (primary: string) => ({
 
 /** Outside git, the board directory holds the database too. */
 const beside = (root: string, exists: boolean) => ({
+  configured: false,
   database: join(root, '.lif', 'lif.db'),
   databaseHome: join(root, '.lif', 'lif.db'),
   directory: join(root, '.lif'),
@@ -51,7 +59,13 @@ describe('the resolver', () => {
     const before = await Promise.all(places.map((place) => resolveIn(place)));
 
     expect(before).toEqual(
-      places.map(() => ({ database, databaseHome: database, directory, exists: false })),
+      places.map(() => ({
+        configured: false,
+        database,
+        databaseHome: database,
+        directory,
+        exists: false,
+      })),
     );
 
     await mkdir(directory);
@@ -60,7 +74,13 @@ describe('the resolver', () => {
     const after = await Promise.all(places.map((place) => resolveIn(place)));
 
     expect(after).toEqual(
-      places.map(() => ({ database, databaseHome: database, directory, exists: true })),
+      places.map(() => ({
+        configured: false,
+        database,
+        databaseHome: database,
+        directory,
+        exists: true,
+      })),
     );
   });
 
@@ -115,6 +135,7 @@ describe('the resolver', () => {
     const linked = join(root, 'sub-linked');
     await runGit(submodule, 'worktree', 'add', '-q', linked);
     const expected = {
+      configured: false,
       database: join(parent, '.git', 'modules', 'sub', 'lif', 'lif.db'),
       databaseHome: join(parent, '.git', 'modules', 'sub', 'lif', 'lif.db'),
       directory: join(submodule, '.lif'),
@@ -123,6 +144,39 @@ describe('the resolver', () => {
 
     expect(await resolveIn(submodule)).toEqual(expected);
     expect(await resolveIn(linked)).toEqual(expected);
+  });
+
+  test('keeps one board when the path holds a line break', async () => {
+    const { linked, primary } = await repositoryWithWorktree('line\nbreak');
+
+    expect(await resolveIn(primary)).toEqual(inRepository(primary));
+    expect(await resolveIn(linked)).toEqual(inRepository(primary));
+  });
+
+  test('follows core.worktree, from a linked worktree too', async () => {
+    const { linked, primary, root } = await repositoryWithWorktree();
+    const checkout = join(root, 'checkout');
+    await mkdir(checkout);
+    await runGit(primary, 'config', 'core.worktree', checkout);
+    await writeFile(join(checkout, '.git'), `gitdir: ${join(primary, '.git')}\n`);
+    const expected = { ...inRepository(primary), directory: join(checkout, '.lif') };
+
+    expect(await resolveIn(primary)).toEqual(expected);
+    expect(await resolveIn(checkout)).toEqual(expected);
+    expect(await resolveIn(linked)).toEqual(expected);
+  });
+
+  test('finds one board with a separate git directory once core.worktree is set', async () => {
+    const { gitDirectory, linked, primary } = await separateGitDirectory();
+    await runGit(primary, 'config', 'core.worktree', primary);
+
+    const answer = await resolveIn(primary);
+
+    expect(answer).toMatchObject({
+      database: join(gitDirectory, 'lif', 'lif.db'),
+      directory: join(primary, '.lif'),
+    });
+    expect(await resolveIn(linked)).toEqual(answer);
   });
 
   test('refuses a linked worktree when git cannot name the primary checkout', async () => {
@@ -134,12 +188,17 @@ describe('the resolver', () => {
     await runGit(primary, 'worktree', 'add', '-q', linked);
 
     expect(await resolveIn(primary)).toEqual({
+      configured: false,
       database: join(root, 'store', 'lif', 'lif.db'),
       databaseHome: join(root, 'store', 'lif', 'lif.db'),
       directory: join(primary, '.lif'),
       exists: false,
     });
-    expect(await resolveIn(linked)).toContain('no primary checkout');
+
+    const refusal = await resolveIn(linked);
+
+    expect(refusal).toContain('no primary checkout');
+    expect(refusal).toContain('git config core.worktree');
   });
 
   test('refuses a bare repository, which has no primary checkout', async () => {
@@ -150,6 +209,7 @@ describe('the resolver', () => {
     await runGit(bare, 'worktree', 'add', '-q', linked);
 
     expect(await resolveIn(bare)).toContain('no primary checkout');
+    expect(await resolveIn(bare)).not.toContain('core.worktree');
     expect(await resolveIn(linked)).toContain('no primary checkout');
   });
 

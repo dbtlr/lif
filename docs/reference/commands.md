@@ -19,6 +19,15 @@ no config yet and those rules would let Git see the board, `lif init` stops
 in a Git repository and names the line to add. Outside Git, it creates the
 board and warns. See [storage](../guides/storage.md) for the details.
 
+With a [separate Git directory](../guides/storage.md#separate-git-directories),
+`lif init` can stop before it creates anything and name the Git setting that
+lets linked worktrees find the board.
+
+If there is already a board
+[below the repository's top folder](../guides/storage.md#a-board-is-below-the-repositorys-top-folder),
+`lif init` run from inside that folder stops and says how to go on. Run from
+the top folder, it creates a new board or finds the one that is there.
+
 Running `lif init` again preserves the config. It can also
 [relocate a database](../guides/storage.md#a-folder-becomes-a-git-repository).
 
