@@ -8,6 +8,7 @@ import { interaction } from '@loomcli/plugins/interaction';
 import { add } from './add';
 import { depend } from './depend';
 import { direction } from './direction';
+import { doctor } from './doctor';
 import { edit } from './edit';
 import { group } from './group';
 import { guide } from './guide';
@@ -56,6 +57,7 @@ export const lif = new Application('lif', {
   .command(tree)
   .command(direction)
   .command(guide)
+  .command(doctor)
   .action(({ command, graph, out }) =>
     out.render({ command, graph, variant: 'extended' }, helpPage),
   );

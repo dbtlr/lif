@@ -37,6 +37,7 @@ describe('lif', () => {
       'tree',
       'direction',
       'guide',
+      'doctor',
     ]) {
       expect(bare.stdout.text).toContain(name);
     }

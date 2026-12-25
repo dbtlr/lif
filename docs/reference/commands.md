@@ -349,6 +349,69 @@ tags:
 each, and any configured explanation. You can still use tags the config
 does not mention.
 
+## doctor
+
+```sh
+lif doctor
+```
+
+Reports what disagrees with the config and what is wrong with the board's
+setup, and says how to fix each thing. It changes nothing on the board or in
+your agents' settings. SQLite can still tidy its own files, such as when it
+moves what a killed command left in `lif.db-wal` into `lif.db`. The findings
+are in two lists.
+A list with nothing in it is left out, and with no finding `doctor` prints
+`Nothing to fix.`
+
+```text
+Problems
+  app-6 is in state review, which the config does not define. Run `lif move app-6 STATE` with a state it defines.
+Advice
+  Claude Code has no lif hook, so new sessions are not taught this project's rules. Run `lif hooks install`.
+```
+
+**Problems** stop work or let the board go wrong.
+
+| Code | What is wrong |
+| --- | --- |
+| `config-fault` | The config has a fault. There is one finding for each, with its line. |
+| `config-unreadable` | There is no config, or lif cannot read it. |
+| `database-unusable` | The database cannot be opened or written from this worktree, is damaged, or was written by a newer lif. A board with no database yet is not a problem, as long as lif can make one. |
+| `unknown-state` | A task is in a state the config does not define. |
+| `group-misfit` | A group's level or parent does not fit the config. |
+| `waits-on-dropped` | An unfinished task waits on a dropped task. |
+| `visible-to-git` | Git's ignore rules do not cover the board's files. |
+| `tracked-by-git` | Git already tracks files of the board. The fix keeps them on disk, and Git refuses it when it would drop a staged version that is nowhere else. |
+
+**Advice** is worth acting on, and nothing is broken without it.
+
+| Code | What it says |
+| --- | --- |
+| `hook-missing`, `hook-outdated`, `hook-modified` | An agent on this machine lacks the [session-start hook](#hooks), has an old one, or has one that was edited by hand. |
+| `hook-unknown` | The hook's state cannot be read. |
+| `database-left-behind` | The database is still [in `.lif/`](../guides/storage.md#a-folder-becomes-a-git-repository). This is reported even after you chose to leave it there. |
+| `direction-shortened` | The hook's output shortens the [direction](#direction). This is not reported beside `rules-too-long`. |
+| `rules-too-long` | The rules alone pass 8,000 characters. |
+| `hook-approval` | Codex has the hook. It runs it only after you approve it once, which lif cannot check. |
+| `leftover-ignore-file` | A killed `lif init` set an ignore file aside as `.lif/.gitignore.<uuid>`. |
+
+A broken config or an unusable database does not stop the checks that need
+neither. There are no hook findings on Windows.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Nothing to report, or advice alone. |
+| 1 | There is a problem. The lists are on stdout, and stderr says how many problems there are. |
+
+With no board, or where lif would stop any command, such as for a board
+[below the repository's top folder](../guides/storage.md#a-board-is-below-the-repositorys-top-folder),
+`doctor` fails as other commands do, with exit code 1 and no list. It also
+fails with no list when Git cannot read the repository, such as when its index
+is damaged.
+
+`--format json` prints `problems` and `advice`. Each finding has a `code`, a
+`message` that says what is wrong, and a `fix`.
+
 ## JSON and standard input
 
 Add `--format json` to any task command but [`guide`](#guide), which prints

@@ -38,6 +38,9 @@ in the `lif/` directory under that path.
 
 ## An agent cannot write the database
 
+Run [`lif doctor`](../reference/commands.md#doctor) in the worktree where the
+agent works. It says whether lif can write the database from there.
+
 Check which path the error names. A sandbox may let an agent write its own
 worktree while restricting access to the rest of the clone.
 

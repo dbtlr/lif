@@ -69,5 +69,6 @@ If you edit the levels, groups stay where they are. `lif tree --all` flags
 every group whose level is gone, or whose parent is no longer of the level
 directly above. `lif tree` flags those it shows. Repair one with
 `lif group edit`, using `--level`, `--in`, or both.
+[`lif doctor`](../reference/commands.md#doctor) says how to repair each one.
 The [command reference](../reference/commands.md#group) covers editing and
 removing groups.
