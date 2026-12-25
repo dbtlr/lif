@@ -233,6 +233,37 @@ only whitespace is refused. `--clear` removes the direction and takes no text.
 `lif group show` prints the whole text. Removing a group removes its
 direction.
 
+## guide
+
+```sh
+lif guide
+lif guide --hook
+```
+
+Prints the project's rules as Markdown for a coding agent, rendered from the
+config and the database each time it runs: how to work with the board, the
+[states and their moves](../guides/lifecycle.md), the rule about
+dependencies, the group levels, the known tags, example commands, and the
+project's [direction](#direction) in full. It lists no tasks and no group
+directions. A section with nothing in it is left out.
+
+`--hook` is for a session-start hook. It prints the same text, with these
+differences:
+
+- The output stays within 8,000 characters. lif shortens only the direction,
+  and then says that `lif direction` prints all of it. Rules are never cut,
+  and that line is never left out, so long rules can pass the limit.
+- When there is a board that lif cannot use, such as one with a config that is
+  not valid, a database that cannot be opened, or a board
+  [below the repository's top folder](../guides/storage.md#a-board-is-below-the-repositorys-top-folder),
+  it prints what is wrong in place of the guide and exits 0.
+- It prints nothing and exits 0 when there is no board, when git is missing,
+  and when lif cannot name a primary checkout, as in a bare repository.
+- It never asks a question, warns, or relocates a database. It uses a
+  database that is left in `.lif/` where it is.
+
+Without `--hook`, a fault fails the command as it fails any other.
+
 ## move and note
 
 ```sh
@@ -276,7 +307,8 @@ does not mention.
 
 ## JSON and standard input
 
-Add `--format json` to any task command. For example,
+Add `--format json` to any task command but [`guide`](#guide), which prints
+only Markdown. For example,
 `lif show 1 --format json` includes the task’s `dependencies` and `log`.
 A dependency has the other task's `id`, `title`, `state`, and `kind`, and `unmet`, which is null
 when it is met and otherwise `not-done`, `dropped`, or `unknown-state`.

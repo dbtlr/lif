@@ -89,5 +89,5 @@ _Avoid_: roadmap, goal, next steps
 ## Teaching
 
 **Guide**:
-The text that teaches an agent a project's rules. lif generates it from the config and the direction.
+The text that teaches an agent to use a project's board. lif generates it from the config and the direction, and adds the rules it enforces in every project.
 _Avoid_: skill, instructions, cheat sheet

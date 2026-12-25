@@ -9,6 +9,7 @@ import { depend } from './depend';
 import { direction } from './direction';
 import { edit } from './edit';
 import { group } from './group';
+import { guide } from './guide';
 import { init } from './init';
 import { list } from './list';
 import { move } from './move';
@@ -43,6 +44,7 @@ export const lif = new Application('lif', {
   .command(group)
   .command(tree)
   .command(direction)
+  .command(guide)
   .action(({ command, graph, out }) =>
     out.render({ command, graph, variant: 'extended' }, helpPage),
   );
