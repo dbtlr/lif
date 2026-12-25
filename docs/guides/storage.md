@@ -64,16 +64,103 @@ To relocate it later, run `lif init` from a shell that can write both
 locations. With no interaction, `lif init` takes the default and relocates
 the database.
 
+## A board is below the repository's top folder
+
+A repository has one board, in the primary checkout. A board you made outside
+Git can end up below that, when you run `git init` in a parent folder or move
+the project into a repository. lif does not use it there, because other
+worktrees could not find it. In the folder that holds that board, and in the
+folders below it, every task command and `lif init` stop and change nothing.
+
+- **If the repository has no board,** the message gives the command that
+  brings the `.lif/` folder to the primary checkout. The tasks come with it,
+  and lif then treats the database as in
+  [A folder becomes a Git repository](#a-folder-becomes-a-git-repository).
+  Run no other lif command while you move it. If the message also names a
+  database of the repository, only its config is missing. Run `lif init` in
+  the top folder to use those tasks.
+- **If the repository has its own board,** choose one, because lif cannot
+  merge them. To use the repository's board, set the other aside with the `mv`
+  command in the message. To use the other one, move its project folder out of
+  the repository.
+
+Elsewhere in the repository nothing stops. You can still start a new board
+with `lif init` in the top folder of the primary checkout.
+
 ## Separate Git directories
 
-If you used `--separate-git-dir`, run lif from the primary checkout.
-From a linked worktree, lif may fail to find that checkout or look for
-the board in the wrong directory.
+If you used `--separate-git-dir`, Git does not record where the primary
+checkout is, so a linked worktree cannot find the board there. Record it
+once, in the top folder of the primary checkout. First ask Git whether
+worktrees have their own config, which `git sparse-checkout` turns on.
 
-For example, if the checkout is `project/` and the Git directory is
-`storage/.git`, Git can list `storage/` as the first worktree. lif then
-looks for `storage/.lif/` and can report that there is no board. Do not
-run `lif init` in that linked worktree. It can create a second config
-for the same database, giving the same task two different IDs.
+```sh
+git config --type=bool --get extensions.worktreeConfig
+```
+
+If the answer is `true`, run this command.
+
+```sh
+git config --worktree core.worktree "$(pwd)"
+```
+
+**Do not leave out `--worktree` in that case.** Git in every linked worktree
+would act on the primary checkout, and could overwrite your work there.
+
+If there is no answer, or it is `false`, run this one.
+
+```sh
+git config core.worktree "$(pwd)"
+```
+
+lif follows `core.worktree` from every worktree. Without it, what happens
+depends on the name of the Git directory.
+
+- If the directory is named `.git`, such as `storage/.git`, `lif init` in the
+  primary checkout stops and gives you the command. A board that is already
+  there keeps working in that checkout.
+- With any other name, a command in a linked worktree stops and says that Git
+  cannot name the primary checkout.
+
+**Record the checkout before you run `lif init` in a linked worktree.** When
+the directory is `storage/.git`, Git tells linked worktrees that `storage/`
+is the primary checkout, and lif cannot tell that it is not. `lif init` there
+creates a config in `storage/.lif/`, even if the primary checkout has a board.
+If that happened, record the checkout. If it has no config, lif then stops
+and gives the command that brings that one over. If it has its own config,
+lif uses it. You can then delete `storage/.lif/`, unless it holds a `lif.db`.
+That file can hold tasks that are nowhere else.
+
+## Git does not find the repository from the checkout
+
+`core.worktree` can name a folder that has no `.git` entry, such as a home
+folder whose dotfiles are in a repository below it. Inside that folder Git
+finds no repository, so lif treats it as a folder outside Git and keeps the
+database in its `.lif/`. The rest of the clone cannot share a new database
+with it, so what lif does there depends on what is already recorded.
+
+- **No board:** `lif init` run from elsewhere in the clone stops and gives the
+  command that adds the `.git` file. Task commands only say that there is no
+  board, unless lif finds one that it does not use. Then they give the command
+  too.
+- **A board without a database:** every command run from elsewhere stops and
+  gives that command.
+- **A database in the checkout's `.lif/`:** commands run from elsewhere use it
+  and print a warning. `lif init` does not relocate it.
+- **A database under the shared Git directory:** commands run from elsewhere
+  use it without a warning. lif run in the checkout does not see it, and
+  starts another.
+
+A `.git` file makes that folder a checkout for every Git command run in it.
+
+In the last case, tasks can be in both places. Once Git finds the repository,
+lif uses the shared database. Before you add the `.git` file, run
+`lif list --all` in the checkout and note the tasks that you want to add
+again. To add the file yourself, run this command in the checkout, with the
+path of the shared Git directory.
+
+```sh
+printf 'gitdir: %s\n' /path/to/project/.git > .git
+```
 
 A bare repository has no primary checkout. Use a non-bare clone to run lif.

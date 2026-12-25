@@ -9,9 +9,10 @@ import { confirm } from '@loomcli/prompts';
 import type { PromptContext } from '@loomcli/prompts';
 
 import { KEEP_MARKER, requireBoard } from './board';
-import type { Board } from './board';
+import type { Board, FoundBoard } from './board';
 import { readConfig } from './config';
 import { MIGRATIONS } from './migrations';
+import { linkCheckout } from './refusals';
 
 /** How long a writer waits for another one before it gives up. */
 const BUSY_TIMEOUT_MS = 5000;
@@ -19,8 +20,8 @@ const BUSY_TIMEOUT_MS = 5000;
 /** The `user_version` of a database that was relocated, so that nothing writes it again. */
 const RELOCATED_VERSION = 2_147_483_647;
 
-/** The open databases that are left behind, each with where it belongs. */
-const leftBehind = new WeakMap<Database, string>();
+/** The open databases that are left behind, each with where it belongs and whether it can go there. */
+const leftBehind = new WeakMap<Database, { readonly home: string; readonly canMove: boolean }>();
 
 export class DatabaseError extends FatalError {
   static override readonly code: string = 'database';
@@ -55,9 +56,9 @@ const storageCode = (error: unknown): string | undefined => {
 
 /**
  * The failure for an error from SQLite or the file system. Any other error is answered as it is.
- * For a database that is left behind, it also says what relocates it.
+ * For a database that `canMove` to where it belongs, it also says what relocates it.
  */
-const databaseFailure = (path: string, error: unknown, isLeftBehind: boolean): unknown => {
+const databaseFailure = (path: string, error: unknown, canMove: boolean): unknown => {
   const code = storageCode(error);
   if (code === undefined) {
     return error;
@@ -66,7 +67,7 @@ const databaseFailure = (path: string, error: unknown, isLeftBehind: boolean): u
   const failure = code.startsWith('SQLITE_BUSY')
     ? `lif could not write the database at ${file}, because another process kept it locked. Run the command again.`
     : `lif cannot open or write the database at ${file} (${code}). Let lif write the folder ${escapeControlCharacters(dirname(path))}, then run the command again.`;
-  const remedy = isLeftBehind
+  const remedy = canMove
     ? " The board's database is still in the primary checkout. Run `lif init` where the primary checkout is writable to relocate it."
     : '';
   return new DatabaseError(`${failure}${remedy}`, { cause: error });
@@ -80,7 +81,7 @@ export const write = <Result>(database: Database, work: () => Result): Result =>
         // A relocation puts the database where it belongs while it holds this lock. If it was
         // killed before it retired this file, writing here would report a task that no later
         // command reads.
-        const home = leftBehind.get(database);
+        const home = leftBehind.get(database)?.home;
         // oxlint-disable-next-line node/no-sync -- A transaction's work cannot wait on a promise.
         if (home !== undefined && existsSync(home)) {
           throw relocatedMeanwhile(database.filename);
@@ -89,7 +90,7 @@ export const write = <Result>(database: Database, work: () => Result): Result =>
       })
       .immediate();
   } catch (error) {
-    throw databaseFailure(database.filename, error, leftBehind.has(database));
+    throw databaseFailure(database.filename, error, leftBehind.get(database)?.canMove === true);
   }
 };
 
@@ -148,12 +149,16 @@ const exists = async (path: string): Promise<boolean> => {
   }
 };
 
+/** A board, with what stands in the way of relocating its database, when that is known. */
+type OpenableBoard = Board & Pick<FoundBoard, 'checkoutFault'>;
+
 /**
  * Opens the board's database, creating it on first use. A database that is left behind is never
  * created, because it goes away when it is relocated. The caller closes it.
  */
-export const openStore = async (board: Board): Promise<Database> => {
+export const openStore = async (board: OpenableBoard): Promise<Database> => {
   const isLeftBehind = board.database !== board.databaseHome;
+  const canMove = isLeftBehind && board.checkoutFault?.kind !== 'unlinked';
   let database: Database | undefined;
   try {
     await mkdir(dirname(board.database), { recursive: true });
@@ -163,7 +168,7 @@ export const openStore = async (board: Board): Promise<Database> => {
       strict: true,
     });
     if (isLeftBehind) {
-      leftBehind.set(database, board.databaseHome);
+      leftBehind.set(database, { canMove, home: board.databaseHome });
     }
     database.run(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
     await useWriteAheadLog(database);
@@ -175,7 +180,7 @@ export const openStore = async (board: Board): Promise<Database> => {
     if (isLeftBehind && !(await exists(board.database)) && (await exists(board.databaseHome))) {
       throw relocatedMeanwhile(board.database);
     }
-    throw databaseFailure(board.database, error, isLeftBehind);
+    throw databaseFailure(board.database, error, canMove);
   }
 };
 
@@ -254,10 +259,10 @@ export const relocateDatabase = async ({
       return 'already-relocated';
     }
     const code = storageCode(error);
-    const reason = error instanceof DatabaseError ? error.message : `The error is ${code}.`;
     if (code === undefined && !(error instanceof DatabaseError)) {
       throw error;
     }
+    const reason = error instanceof DatabaseError ? error.message : `The error is ${code}.`;
     const old = escapeControlCharacters(from);
     const home = escapeControlCharacters(to);
     throw new RelocationError(
@@ -324,9 +329,15 @@ export const offerRelocation = async (
 };
 
 /** The board as a task command uses it, after what a left-behind database calls for. */
-const settleDatabase = async (board: Board, context: BoardContext): Promise<Board> => {
-  const { interactive, out } = context;
+const settleDatabase = async (board: FoundBoard, context: BoardContext): Promise<OpenableBoard> => {
+  const { interactive, out, style } = context;
   if (board.database === board.databaseHome || (await exists(join(board.directory, KEEP_MARKER)))) {
+    return board;
+  }
+  if (board.checkoutFault?.kind === 'unlinked') {
+    // Relocated, it would be out of reach of the checkout it was recorded in.
+    const reason = await linkCheckout(board, board.checkoutFault.setting);
+    await out.warn(style.escape(reason));
     return board;
   }
   if (!interactive) {

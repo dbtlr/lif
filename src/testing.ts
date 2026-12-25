@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 
 import { processHandle } from '@loomcli/core';
@@ -88,6 +88,22 @@ export const repositoryWithWorktree = async (name = 'main') => {
   return { linked, primary, root };
 };
 
+/**
+ * A primary checkout whose git directory is the separate folder `store/.git`, with one commit and a
+ * linked worktree. The default name of the checkout needs quoting in a shell.
+ */
+export const separateGitDirectory = async (name = "it's here") => {
+  const root = await temporaryDirectory();
+  const primary = join(root, name);
+  const linked = join(root, 'linked');
+  const gitDirectory = join(root, 'store', '.git');
+  await mkdir(join(root, 'store'));
+  await runGit(root, 'init', '-q', `--separate-git-dir=${gitDirectory}`, primary);
+  await runGit(primary, 'commit', '-q', '--allow-empty', '-m', 'init');
+  await runGit(primary, 'worktree', 'add', '-q', linked);
+  return { gitDirectory, linked, primary };
+};
+
 /** Every file under `directory` with its content and modification time, to show nothing changed. */
 export const snapshot = async (directory: string): Promise<string[]> => {
   const entries = await readdir(directory, { recursive: true, withFileTypes: true });
@@ -115,6 +131,21 @@ export const runLif = async (
   return mock;
 };
 
+/**
+ * Runs the command that a message gives between backquotes and that starts with `start`, and fails
+ * the test when the command fails.
+ */
+export const runPrinted = async (cwd: string, message: string, start: string): Promise<void> => {
+  const command = message.split('`').find((part) => part.startsWith(start));
+  if (command === undefined) {
+    throw new Error(`No command starts with ${start} in: ${message}`);
+  }
+  const ran = Bun.spawn(['/bin/sh', '-c', command], { cwd });
+  if ((await ran.exited) !== 0) {
+    throw new Error(`The command failed: ${command}`);
+  }
+};
+
 /** A repository with a linked worktree and a board whose ID prefix is `lif`. */
 export const boardWithWorktree = async () => {
   const checkouts = await repositoryWithWorktree();
@@ -134,6 +165,20 @@ export const boardLeftBehind = async () => {
   const from = join(root, '.lif', 'lif.db');
   const to = join(root, '.git', 'lif', 'lif.db');
   return { from, marker: join(root, '.lif', 'keep-database-here'), root, to };
+};
+
+/**
+ * A board with one task, made outside git in `<root>/inner`, where `root` then became a repository
+ * without a board.
+ */
+export const boardBelowRepository = async () => {
+  const root = await temporaryDirectory();
+  const inner = join(root, 'inner');
+  await mkdir(inner);
+  await runLif(inner, ['init', '--prefix', 'app']);
+  await runLif(inner, ['add', 'Made outside git']);
+  await runGit(root, 'init', '-q');
+  return { inner, root };
 };
 
 /** A terminal to run lif on, wide enough that no path wraps, where `keys` answer its questions. */

@@ -1,10 +1,14 @@
-import { realpath, stat } from 'node:fs/promises';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { realpath } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import { escapeControlCharacters, FatalError } from '@loomcli/core';
 import type { Host } from '@loomcli/core';
 
+import { isDirectory, isFile, isSame } from './files';
+import { refuseSplitBoard } from './refusals';
+
 const BOARD_DIRECTORY = '.lif';
+const CONFIG_FILE = 'config.yaml';
 const DATABASE_FILE = 'lif.db';
 
 /** In the board directory, records that the person chose to leave the database there. */
@@ -15,7 +19,7 @@ export const KEEP_MARKER = 'keep-database-here';
  * config. The database's journal and the temporary copy of the ignore file are left out.
  */
 const BOARD_FILES = [
-  'config.yaml',
+  CONFIG_FILE,
   DATABASE_FILE,
   `${DATABASE_FILE}-wal`,
   `${DATABASE_FILE}-shm`,
@@ -32,10 +36,38 @@ export type Board = {
   /** The database file that commands use, which may not be there yet. */
   readonly database: string;
   /**
-   * Where the database belongs. `database` differs from it while the database is left behind: in
-   * the board directory, by a board made before its folder was a repository.
+   * Where the database belongs. `database` differs from it while the database is left behind in the
+   * board directory: by a board made before its folder was a repository, or by lif run in a checkout
+   * that git does not find the repository from.
    */
   readonly databaseHome: string;
+};
+
+/** Why a checkout and the linked worktrees would not find the same board. */
+export type CheckoutFault =
+  /**
+   * The git directory is a separate folder named `.git`, so git tells linked worktrees that the
+   * folder around it is the checkout. `option` is what `git config` needs to record the real one.
+   */
+  | { readonly kind: 'unrecorded'; readonly option: string }
+  /**
+   * `core.worktree` names the checkout, but git does not find this repository from inside it.
+   * `setting` is the config file it belongs in.
+   */
+  | { readonly kind: 'unlinked'; readonly setting: string };
+
+/** A board with what the resolver noticed on the way to it. */
+export type FoundBoard = Board & {
+  /** Whether the board directory holds a config. */
+  readonly configured: boolean;
+  readonly checkoutFault?: CheckoutFault;
+  /**
+   * A board that lif does not use. One `below` the top folder, at or above the working directory,
+   * was made outside git, in a folder that is now in a repository. One `beside-git`, beside the git
+   * directory, was made from a linked worktree that was not told where the checkout is. That one is
+   * left out when the primary checkout has a config.
+   */
+  readonly hiddenBoard?: { readonly directory: string; readonly place: 'below' | 'beside-git' };
 };
 
 export class NoBoardError extends FatalError {
@@ -52,6 +84,7 @@ const git = async ({ cwd, env, spawn }: BoardHost, args: readonly string[]) => {
     env: {
       ...env,
       GIT_COMMON_DIR: undefined,
+      GIT_CONFIG: undefined,
       GIT_DIR: undefined,
       GIT_WORK_TREE: undefined,
       LC_ALL: 'C',
@@ -66,15 +99,78 @@ const git = async ({ cwd, env, spawn }: BoardHost, args: readonly string[]) => {
 const gitFailure = (stderr: string) =>
   new FatalError(`git could not read the repository: ${stderr}`);
 
+/** What git prints for one path. It ends the path with a line break, and a path can hold others. */
+const pathIn = (stdout: string): string => resolve(stdout.replace(/\n$/, ''));
+
+/** One path from `git rev-parse`, asked for alone because a line break can be part of a path. */
+const revParse = (host: BoardHost, option: string) =>
+  git(host, ['rev-parse', '--path-format=absolute', option]);
+
 /**
- * The primary checkout, seen from a linked worktree or from inside a git directory. Git lists it
- * first, except for a submodule, a separate git directory, or a repository with `core.worktree` set.
- * There git can list the git directory, and only `core.worktree` can name the checkout.
+ * A value from one file of the repository's own config, or `undefined` when it is not set there. Git
+ * takes the checkout from nowhere else, so files of the person or the machine have no say.
  */
-const listedPrimaryCheckout = async (
+const ownConfig = async (host: BoardHost, file: string, key: string, type = 'path') => {
+  const found = await git(host, ['config', '--file', file, `--type=${type}`, '--get', key]);
+  // 1 means that the key, or the file, is not there.
+  if (found.code > 1) {
+    throw gitFailure(found.stderr);
+  }
+  return found.code === 0 ? found.stdout.trim() : undefined;
+};
+
+type CheckoutSetting = {
+  /** The config file that `core.worktree` of the primary checkout belongs in. */
+  readonly file: string;
+  /** What `git config` needs to write it there. */
+  readonly option: string;
+  readonly isSet: boolean;
+};
+
+/**
+ * Where `core.worktree` is kept. When worktrees have their own config, one in the shared config makes
+ * git in every worktree act on that checkout, so it belongs in the config of the primary checkout.
+ */
+const checkoutSetting = async (host: BoardHost, gitDirectory: string): Promise<CheckoutSetting> => {
+  const shared = join(gitDirectory, 'config');
+  const inShared = await ownConfig(host, shared, 'core.worktree');
+  const extension = await ownConfig(host, shared, 'extensions.worktreeConfig', 'bool');
+  if (extension !== 'true') {
+    return { file: shared, isSet: inShared !== undefined, option: '' };
+  }
+  const file = join(gitDirectory, 'config.worktree');
+  const own = await ownConfig(host, file, 'core.worktree');
+  return { file, isSet: (own ?? inShared) !== undefined, option: ' --worktree' };
+};
+
+/**
+ * The checkout that `core.worktree` names. Git itself resolves the path, because it follows symbolic
+ * links before it goes up from one.
+ */
+const namedCheckout = async (host: BoardHost, gitDirectory: string): Promise<string> => {
+  const top = await git(host, [
+    '--git-dir',
+    gitDirectory,
+    'rev-parse',
+    '--path-format=absolute',
+    '--show-toplevel',
+  ]);
+  if (top.code !== 0) {
+    throw gitFailure(top.stderr);
+  }
+  return pathIn(top.stdout);
+};
+
+/**
+ * The checkout that git lists first, for a repository without `core.worktree`. Git goes by the place
+ * of the git directory. When that is a separate folder, git can list the git directory itself, which
+ * is no checkout, or the folder that holds it, which nothing here can tell from one.
+ */
+const listedCheckout = async (
   host: BoardHost,
   gitDirectory: string,
-): Promise<string | undefined> => {
+  option: string,
+): Promise<string> => {
   const list = await git(host, ['worktree', 'list', '--porcelain', '-z']);
   if (list.code !== 0) {
     throw gitFailure(list.stderr);
@@ -83,73 +179,85 @@ const listedPrimaryCheckout = async (
   const fields = list.stdout.split('\0');
   const record = fields.slice(0, fields.indexOf(''));
   const path = record[0]?.slice('worktree '.length);
+  const noCheckout = `The repository at ${escapeControlCharacters(gitDirectory)} has no primary checkout that git can name, so there is nowhere for the board.`;
   if (path === undefined || record.includes('bare')) {
-    return undefined;
+    throw new FatalError(`${noCheckout} Run lif from a primary checkout.`);
   }
-  if (resolve(path) !== gitDirectory) {
-    return resolve(path);
-  }
-  const configured = await git(host, [
-    '--git-dir',
-    gitDirectory,
-    'config',
-    '--get',
-    'core.worktree',
-  ]);
-  return configured.code === 0
-    ? resolve(gitDirectory, configured.stdout.replace(/\n$/, ''))
-    : undefined;
-};
-
-/** The primary checkout and the shared git directory, or `undefined` outside git. */
-const repository = async (host: BoardHost) => {
-  const found = await git(host, [
-    'rev-parse',
-    '--path-format=absolute',
-    '--git-dir',
-    '--git-common-dir',
-  ]);
-  if (found.code !== 0) {
-    if (found.stderr.includes('not a git repository (or any')) {
-      return undefined;
-    }
-    throw gitFailure(found.stderr);
-  }
-  const [own = '', common = ''] = found.stdout.split('\n');
-  const gitDirectory = resolve(common);
-  // In the primary checkout git names it directly, which also covers a separate git directory.
-  const top =
-    resolve(own) === gitDirectory
-      ? await git(host, ['rev-parse', '--path-format=absolute', '--show-toplevel'])
-      : undefined;
-  const primaryCheckout =
-    top?.code === 0
-      ? resolve(top.stdout.replace(/\n$/, ''))
-      : await listedPrimaryCheckout(host, gitDirectory);
-  if (primaryCheckout === undefined) {
+  if (resolve(path) === gitDirectory) {
     throw new FatalError(
-      `The repository at ${escapeControlCharacters(gitDirectory)} has no primary checkout that git can name, so there is nowhere for the board. Run lif from a primary checkout.`,
+      `${noCheckout} If it has one, run \`git config${option} core.worktree "$(pwd)"\` in the top folder of that checkout, then run the command again.`,
     );
   }
-  return { gitDirectory, primaryCheckout };
+  return resolve(path);
 };
 
-const isDirectory = async (path: string): Promise<boolean> => {
-  try {
-    const found = await stat(path);
-    return found.isDirectory();
-  } catch {
-    return false;
-  }
+/** Whether git finds the repository from inside `checkout`. */
+const isLinked = async (host: BoardHost, checkout: string, gitDirectory: string) => {
+  const found = await git(host, [
+    '-C',
+    checkout,
+    'rev-parse',
+    '--path-format=absolute',
+    '--git-common-dir',
+  ]);
+  return found.code === 0 && (await isSame(pathIn(found.stdout), gitDirectory));
 };
 
-const isFile = async (path: string): Promise<boolean> => {
-  try {
-    const found = await stat(path);
-    return found.isFile();
-  } catch {
-    return false;
+/** Whether `path` is `folder` or lies below it. With `core.worktree` set, git can be run outside. */
+const isInside = (path: string, folder: string): boolean => {
+  const steps = relative(folder, path);
+  return !isAbsolute(steps) && steps.split(sep)[0] !== '..';
+};
+
+/** Where git takes the primary checkout to be, by the place of the git directory alone. */
+const folderAround = (gitDirectory: string): string | undefined =>
+  basename(gitDirectory) === '.git' ? dirname(gitDirectory) : undefined;
+
+type Repository = {
+  /** The shared git directory. */
+  readonly gitDirectory: string;
+  readonly primaryCheckout: string;
+  /** The top folder of the present checkout. There is none inside a git directory. */
+  readonly top: string | undefined;
+  readonly fault?: CheckoutFault;
+};
+
+/** The repository of the working directory, or `undefined` outside git. */
+const repository = async (host: BoardHost): Promise<Repository | undefined> => {
+  const [own, common, shown] = await Promise.all([
+    revParse(host, '--git-dir'),
+    revParse(host, '--git-common-dir'),
+    revParse(host, '--show-toplevel'),
+  ]);
+  const failed = [own, common].find(({ code }) => code !== 0);
+  if (failed !== undefined) {
+    if (failed.stderr.includes('not a git repository (or any')) {
+      return undefined;
+    }
+    throw gitFailure(failed.stderr);
   }
+  const gitDirectory = pathIn(common.stdout);
+  const top = shown.code === 0 ? pathIn(shown.stdout) : undefined;
+  // In the primary checkout git names it directly, which also covers a separate git directory.
+  const present = pathIn(own.stdout) === gitDirectory ? top : undefined;
+  const around = folderAround(gitDirectory);
+  if (present !== undefined && around !== undefined && (await isSame(present, around))) {
+    return { gitDirectory, primaryCheckout: present, top };
+  }
+  const { file, isSet, option } = await checkoutSetting(host, gitDirectory);
+  if (isSet) {
+    const primaryCheckout = present ?? (await namedCheckout(host, gitDirectory));
+    const found = { gitDirectory, primaryCheckout, top };
+    return (await isLinked(host, primaryCheckout, gitDirectory))
+      ? found
+      : { ...found, fault: { kind: 'unlinked', setting: file } };
+  }
+  const primaryCheckout = present ?? (await listedCheckout(host, gitDirectory, option));
+  const found = { gitDirectory, primaryCheckout, top };
+  // Without a folder around it that looks like a checkout, linked worktrees stop by themselves.
+  return present === undefined || around === undefined
+    ? found
+    : { ...found, fault: { kind: 'unrecorded', option } };
 };
 
 /** The nearest directory at or above `start` that holds a board. */
@@ -161,8 +269,55 @@ const boardAbove = async (start: string): Promise<string | undefined> => {
   return parent === start ? undefined : boardAbove(parent);
 };
 
+/** Whether `directory` holds a config or a database, and is not only an empty board directory. */
+const holdsBoard = async (directory: string): Promise<boolean> =>
+  (await isFile(join(directory, CONFIG_FILE))) || (await isFile(join(directory, DATABASE_FILE)));
+
+/**
+ * The nearest board directory from `start` up to `top` that is not `used`, the one lif uses. The top
+ * folder is left out: lif makes no board in that of a linked worktree, but a tool that copies ignored
+ * files into a new worktree can put a copy there.
+ */
+const hiddenBoardIn = async (
+  start: string,
+  top: string,
+  used: string,
+): Promise<string | undefined> => {
+  if (start === top) {
+    return undefined;
+  }
+  const directory = join(start, BOARD_DIRECTORY);
+  if ((await holdsBoard(directory)) && !(await isSame(directory, used))) {
+    return directory;
+  }
+  return hiddenBoardIn(dirname(start), top, used);
+};
+
+/** The board that would be passed over by using the one at `used`. See `FoundBoard`. */
+const hiddenBoardFrom = async (
+  cwd: string,
+  { gitDirectory, top }: Repository,
+  used: string,
+  configured: boolean,
+): Promise<FoundBoard['hiddenBoard']> => {
+  const below =
+    top !== undefined && isInside(cwd, top) ? await hiddenBoardIn(cwd, top, used) : undefined;
+  if (below !== undefined) {
+    return { directory: below, place: 'below' };
+  }
+  const around = folderAround(gitDirectory);
+  if (configured || around === undefined) {
+    return undefined;
+  }
+  // In an ordinary clone this is the board directory in use, which has no config here.
+  const beside = join(around, BOARD_DIRECTORY);
+  return (await isFile(join(beside, CONFIG_FILE)))
+    ? { directory: beside, place: 'beside-git' }
+    : undefined;
+};
+
 /** The one way to find the board. Every command that reads or writes it starts here. */
-export const resolveBoard = async (host: BoardHost): Promise<Board> => {
+export const resolveBoard = async (host: BoardHost): Promise<FoundBoard> => {
   const found = await repository(host);
   const root = found?.primaryCheckout ?? (await boardAbove(host.cwd)) ?? host.cwd;
   const directory = join(root, BOARD_DIRECTORY);
@@ -172,7 +327,18 @@ export const resolveBoard = async (host: BoardHost): Promise<Board> => {
   const databaseHome = found ? join(found.gitDirectory, 'lif', DATABASE_FILE) : beside;
   const leftBehind = found !== undefined && !(await isFile(databaseHome)) && (await isFile(beside));
   const database = leftBehind ? beside : databaseHome;
-  return { database, databaseHome, directory, exists: await isDirectory(directory) };
+  const configured = await isFile(join(directory, CONFIG_FILE));
+  const hiddenBoard =
+    found === undefined ? undefined : await hiddenBoardFrom(host.cwd, found, directory, configured);
+  return {
+    configured,
+    database,
+    databaseHome,
+    directory,
+    exists: await isDirectory(directory),
+    ...(found?.fault === undefined ? {} : { checkoutFault: found.fault }),
+    ...(hiddenBoard === undefined ? {} : { hiddenBoard }),
+  };
 };
 
 /**
@@ -217,8 +383,9 @@ export const hiddenFromGit = async (
 };
 
 /** The board, for a command that cannot work without one. */
-export const requireBoard = async (host: BoardHost): Promise<Board> => {
+export const requireBoard = async (host: BoardHost): Promise<FoundBoard> => {
   const board = await resolveBoard(host);
+  await refuseSplitBoard(board, { creating: false });
   if (!board.exists) {
     throw new NoBoardError('No board here. Run `lif init` to create one.');
   }
