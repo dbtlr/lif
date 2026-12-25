@@ -30,11 +30,12 @@ export class UnlinkedCheckoutError extends FatalError {
  * A command to run on `paths`, or `words` that say the same. A message shows a control character by
  * its code, so a command that holds one would name another path.
  */
-const commandOr = (paths: readonly string[], command: string, words: string): string =>
+export const commandOr = (paths: readonly string[], command: string, words: string): string =>
   paths.some((path) => escapeControlCharacters(path) !== path) ? words : `run \`${command}\``;
 
 /** Upper-cases the first letter, for advice that starts a sentence. */
-const sentence = (advice: string): string => advice.charAt(0).toUpperCase() + advice.slice(1);
+export const sentence = (advice: string): string =>
+  advice.charAt(0).toUpperCase() + advice.slice(1);
 
 /** Says that a board waits for the next run, when the checkout must be put right before it moves. */
 const boardWaiting = ({ configured, hiddenBoard }: FoundBoard): string =>

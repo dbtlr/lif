@@ -43,7 +43,11 @@ export const addGroup = (
   });
 
 /** Whether `group` is `ancestor` or sits beneath it. Ends on any data. */
-const isWithin = (groups: readonly StoredGroup[], group: number, ancestor: number): boolean => {
+export const isWithin = (
+  groups: readonly StoredGroup[],
+  group: number,
+  ancestor: number,
+): boolean => {
   const seen = new Set<number>();
   let current: number | null = group;
   while (current !== null && !seen.has(current)) {

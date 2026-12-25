@@ -1,6 +1,6 @@
 import { Database, SQLiteError } from 'bun:sqlite';
 import { existsSync } from 'node:fs';
-import { mkdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { access, constants, mkdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
 import { escapeControlCharacters, FatalError } from '@loomcli/core';
@@ -23,12 +23,21 @@ const RELOCATED_VERSION = 2_147_483_647;
 /** The open databases that are left behind, each with where it belongs and whether it can go there. */
 const leftBehind = new WeakMap<Database, { readonly home: string; readonly canMove: boolean }>();
 
+/** A database lif cannot use. Its message says what is wrong, and then what to do. */
 export class DatabaseError extends FatalError {
   static override readonly code: string = 'database';
   override name = 'DatabaseError';
+  readonly problem: string;
+  readonly remedy: string;
+
+  constructor(problem: string, remedy: string, options?: ErrorOptions) {
+    super(`${problem} ${remedy}`, options);
+    this.problem = problem;
+    this.remedy = remedy;
+  }
 }
 
-export class NewerDatabaseError extends FatalError {
+export class NewerDatabaseError extends DatabaseError {
   static override readonly code: string = 'newer-database';
   override name = 'NewerDatabaseError';
 }
@@ -60,29 +69,46 @@ const isDamage = (error: unknown): error is SQLiteError =>
   (/^SQLITE_(?:CORRUPT|NOTADB)/.test(error.code ?? '') ||
     /^no such (?:table|column)/.test(error.message));
 
+/** The failure for a database that is no lif database, or no longer a whole one. */
+const damaged = (path: string, detail: string, options?: ErrorOptions): DatabaseError =>
+  new DatabaseError(
+    `The database at ${escapeControlCharacters(path)} is damaged (${escapeControlCharacters(detail)}).`,
+    `Restore it from a copy. Without one, move it and the files beside it whose names start with ${escapeControlCharacters(basename(path))} elsewhere, and lif starts an empty one.`,
+    options,
+  );
+
 /**
  * The failure for an error from SQLite or the file system. Any other error is answered as it is.
- * For a database that `canMove` to where it belongs, it also says what relocates it.
+ * For a database that `canMove` to where it belongs, it also says what relocates it. `folder` is
+ * the one that lif must be able to write.
  */
-const databaseFailure = (path: string, error: unknown, canMove: boolean): unknown => {
+const databaseFailure = (
+  path: string,
+  error: unknown,
+  canMove: boolean,
+  folder = dirname(path),
+): unknown => {
   const code = storageCode(error);
   if (code === undefined) {
     return error;
   }
   const file = escapeControlCharacters(path);
   if (isDamage(error)) {
-    return new DatabaseError(
-      `The database at ${file} is damaged (${code}: ${escapeControlCharacters(error.message)}). Restore it from a copy. Without one, move it and the files beside it whose names start with ${basename(file)} elsewhere, and lif starts an empty one.`,
-      { cause: error },
-    );
+    return damaged(path, `${code}: ${error.message}`, { cause: error });
   }
-  const failure = code.startsWith('SQLITE_BUSY')
-    ? `lif could not write the database at ${file}, because another process kept it locked. Run the command again.`
-    : `lif cannot open or write the database at ${file} (${code}). Let lif write the folder ${escapeControlCharacters(dirname(path))}, then run the command again.`;
-  const remedy = canMove
+  const [problem, remedy] = code.startsWith('SQLITE_BUSY')
+    ? [
+        `lif could not write the database at ${file}, because another process kept it locked.`,
+        'Run the command again.',
+      ]
+    : [
+        `lif cannot open or write the database at ${file} (${code}).`,
+        `Let lif write the folder ${escapeControlCharacters(folder)}, then run the command again.`,
+      ];
+  const relocation = canMove
     ? " The board's database is still in the primary checkout. Run `lif init` where the primary checkout is writable to relocate it."
     : '';
-  return new DatabaseError(`${failure}${remedy}`, { cause: error });
+  return new DatabaseError(problem, `${remedy}${relocation}`, { cause: error });
 };
 
 /** Runs `work` in one transaction that holds the write lock from its start, so writers queue. */
@@ -138,27 +164,31 @@ const useWriteAheadLog = async (database: Database): Promise<void> => {
   }
 };
 
+/** Runs the migrations the database lacks. The caller holds the write lock. */
+const applyMigrations = (database: Database): void => {
+  const row = database.query<{ user_version: number }, []>('PRAGMA user_version').get();
+  const version = row?.user_version ?? 0;
+  if (version === RELOCATED_VERSION) {
+    throw relocatedMeanwhile(database.filename);
+  }
+  if (version > MIGRATIONS.length) {
+    throw new NewerDatabaseError(
+      `The board was written by a newer lif, so this one cannot use its database at ${escapeControlCharacters(database.filename)}.`,
+      'Upgrade lif, then run the command again.',
+    );
+  }
+  if (version === MIGRATIONS.length) {
+    return;
+  }
+  for (const migration of MIGRATIONS.slice(version)) {
+    database.run(migration);
+  }
+  database.run(`PRAGMA user_version = ${MIGRATIONS.length}`);
+};
+
 /** Brings the schema up to date. The version is read under the write lock, so a step runs once. */
 const migrate = (database: Database): void => {
-  write(database, () => {
-    const row = database.query<{ user_version: number }, []>('PRAGMA user_version').get();
-    const version = row?.user_version ?? 0;
-    if (version === RELOCATED_VERSION) {
-      throw relocatedMeanwhile(database.filename);
-    }
-    if (version > MIGRATIONS.length) {
-      throw new NewerDatabaseError(
-        `The board was written by a newer lif, so this one cannot use its database at ${escapeControlCharacters(database.filename)}. Upgrade lif, then run the command again.`,
-      );
-    }
-    if (version === MIGRATIONS.length) {
-      return;
-    }
-    for (const migration of MIGRATIONS.slice(version)) {
-      database.run(migration);
-    }
-    database.run(`PRAGMA user_version = ${MIGRATIONS.length}`);
-  });
+  write(database, () => applyMigrations(database));
 };
 
 const exists = async (path: string): Promise<boolean> => {
@@ -202,6 +232,107 @@ export const openStore = async (board: OpenableBoard): Promise<Database> => {
       throw relocatedMeanwhile(board.database);
     }
     throw databaseFailure(board.database, error, canMove);
+  }
+};
+
+/** The nearest thing at or above `path` that is there. */
+const nearest = async (path: string): Promise<string> =>
+  (await exists(path)) || dirname(path) === path ? path : nearest(dirname(path));
+
+/** Fails unless lif can make the database that is not there yet. It makes nothing. */
+const requireCreatable = async (path: string): Promise<void> => {
+  const found = await nearest(dirname(path));
+  const at = await stat(found);
+  if (!at.isDirectory()) {
+    throw new DatabaseError(
+      `lif cannot create the database at ${escapeControlCharacters(path)}, because ${escapeControlCharacters(found)} is not a folder.`,
+      'Move it elsewhere, then run the command again.',
+    );
+  }
+  try {
+    await access(found, constants.W_OK | constants.X_OK);
+  } catch (error) {
+    throw databaseFailure(path, error, false, found);
+  }
+};
+
+/** Fails unless the file system lets lif write `file`, which is `what`. */
+const requireWritableFile = async (file: string, what: string): Promise<void> => {
+  try {
+    await access(file, constants.W_OK);
+  } catch (error) {
+    throw new DatabaseError(
+      `lif cannot write ${what} at ${escapeControlCharacters(file)} (${storageCode(error) ?? 'unknown error'}).`,
+      'Let lif write that file, then run the command again.',
+      { cause: error },
+    );
+  }
+};
+
+/**
+ * Fails unless the file system lets lif write the database, the files SQLite keeps beside it, and
+ * its folder. It is asked before the database is opened, because SQLite would leave files beside one
+ * it cannot write, as read-only as the database, which then stay in the way.
+ */
+const requireWritable = async (path: string): Promise<void> => {
+  await requireWritableFile(path, 'the database');
+  for (const file of [`${path}-wal`, `${path}-shm`]) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- The first file that fails is the one named.
+    if (await exists(file)) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- As above.
+      await requireWritableFile(file, 'a file of the database');
+    }
+  }
+  // SQLite makes files of its own beside the database.
+  await access(dirname(path), constants.W_OK);
+};
+
+/** Fails when any page of the database is damaged, also one that nothing else here reads. */
+const requireWhole = (database: Database): void => {
+  const row = database.query<{ quick_check: string }, []>('PRAGMA quick_check(1)').get();
+  const answer = row?.quick_check ?? 'no answer';
+  if (answer !== 'ok') {
+    // SQLite puts a heading with the database's name on a line above the fault.
+    throw damaged(database.filename, answer.split('\n').at(-1) ?? answer);
+  }
+};
+
+/**
+ * Looks into the board's database without changing it: `work` runs on it as this lif would see it,
+ * in a transaction that holds the write lock and is always rolled back, so an older database is
+ * upgraded for `work` alone. Answers `undefined` when there is no database yet. Throws what a task
+ * command would say when the database cannot be used or written.
+ */
+export const inspectDatabase = async <Result>(
+  board: OpenableBoard,
+  work: (database: Database) => Result,
+): Promise<Result | undefined> => {
+  const path = board.database;
+  const canMove = path !== board.databaseHome && board.checkoutFault?.kind !== 'unlinked';
+  if (!(await exists(path))) {
+    await requireCreatable(path);
+    return undefined;
+  }
+  let database: Database | undefined;
+  try {
+    await requireWritable(path);
+    database = new Database(path, { create: false, readwrite: true, strict: true });
+    database.run(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+    database.run('PRAGMA foreign_keys = ON');
+    database.run('BEGIN IMMEDIATE');
+    requireWhole(database);
+    applyMigrations(database);
+    // The lock is granted on a file that is read-only, so something is written.
+    database.run(`PRAGMA user_version = ${MIGRATIONS.length}`);
+    return work(database);
+  } catch (error) {
+    throw databaseFailure(path, error, canMove);
+  } finally {
+    // SQLite ends the transaction itself after some errors.
+    if (database?.inTransaction === true) {
+      database.run('ROLLBACK');
+    }
+    database?.close();
   }
 };
 

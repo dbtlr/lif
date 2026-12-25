@@ -1,15 +1,22 @@
-import { realpath } from 'node:fs/promises';
+import { lstat, readdir, readFile, realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import { escapeControlCharacters, FatalError } from '@loomcli/core';
 import type { Host } from '@loomcli/core';
 
-import { isDirectory, isFile, isSame } from './files';
+import { isDirectory, isFile, isSame, isSymbolicLink } from './files';
 import { refuseSplitBoard } from './refusals';
 
 const BOARD_DIRECTORY = '.lif';
 export const CONFIG_FILE = 'config.yaml';
 const DATABASE_FILE = 'lif.db';
+const IGNORE_FILE = '.gitignore';
+
+/** The ignore file lif writes, which hides the whole board directory, itself included. */
+export const IGNORE_ALL = '*\n';
+
+/** The name `lif init` gives an ignore file that it sets aside, or writes before publishing it. */
+const SET_ASIDE = /^\.gitignore\.[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/;
 
 /** In the board directory, records that the person chose to leave the database there. */
 export const KEEP_MARKER = 'keep-database-here';
@@ -86,6 +93,7 @@ const git = async ({ cwd, env, spawn }: BoardHost, args: readonly string[]) => {
       GIT_COMMON_DIR: undefined,
       GIT_CONFIG: undefined,
       GIT_DIR: undefined,
+      GIT_INDEX_FILE: undefined,
       GIT_WORK_TREE: undefined,
       LC_ALL: 'C',
     },
@@ -342,6 +350,137 @@ export const resolveBoard = async (host: BoardHost): Promise<FoundBoard> => {
   };
 };
 
+export const configFile = ({ directory }: Board): string => join(directory, CONFIG_FILE);
+
+export const ignoreFile = ({ directory }: Board): string => join(directory, IGNORE_FILE);
+
+const holdsOwnRules = async (file: string): Promise<boolean> => {
+  try {
+    return (await readFile(file, 'utf8')) === IGNORE_ALL;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * The ignore files that a killed `lif init` set aside and that hold more than lif's own rules. A
+ * directory that cannot be listed has none to name.
+ */
+export const setAsideIgnoreFiles = async ({ directory }: Board): Promise<string[]> => {
+  let names: string[];
+  try {
+    names = await readdir(directory);
+  } catch {
+    return [];
+  }
+  const found = await Promise.all(
+    names
+      .filter((name) => SET_ASIDE.test(name))
+      .map(async (name) => {
+        const file = join(directory, name);
+        const entry = await lstat(file);
+        return entry.isFile() && !(await holdsOwnRules(file)) ? file : undefined;
+      }),
+  );
+  return found.filter((file) => file !== undefined).toSorted();
+};
+
+type GitView = {
+  /** The primary checkout by its real path. */
+  readonly checkout: string;
+  readonly gitDirectory: string;
+  /** The board directory's real path from the checkout. Git does not follow a symbolic link. */
+  readonly inside: string;
+  /** Whether git can have no file of the board directory, because it lies elsewhere. */
+  readonly isOutside: boolean;
+};
+
+/** How git sees the board directory, which must exist, or `undefined` outside git. */
+const gitView = async ({ databaseHome, directory }: Board): Promise<GitView | undefined> => {
+  if (dirname(databaseHome) === directory) {
+    return undefined;
+  }
+  const checkout = await realpath(dirname(directory));
+  const inside = relative(checkout, await realpath(directory));
+  const steps = inside.split(sep);
+  return {
+    checkout,
+    gitDirectory: dirname(dirname(databaseHome)),
+    inside,
+    isOutside: isAbsolute(inside) || steps[0] === '..' || steps.includes('.git'),
+  };
+};
+
+/**
+ * Whether `file`, which git tracks at or below the folder that a linked board directory leads to, is
+ * the board's. That folder can hold files of the project too.
+ */
+const isBoardFile = async ({ checkout, inside }: GitView, file: string): Promise<boolean> => {
+  if (join(dirname(file)) !== join(inside)) {
+    return false;
+  }
+  const name = basename(file);
+  return name === IGNORE_FILE
+    ? await holdsOwnRules(join(checkout, file))
+    : BOARD_FILES.includes(name) || SET_ASIDE.test(name);
+};
+
+export type Tracked = {
+  /** The files git tracks, from the top of the checkout. */
+  readonly files: readonly string[];
+  /** The primary checkout, where the paths below are to be given to git. */
+  readonly checkout: string;
+  readonly gitDirectory: string;
+  /** The paths that cover every one of `files`. */
+  readonly roots: readonly string[];
+};
+
+/** The files of the board directory that git tracks, or `undefined` when there are none. */
+export const trackedByGit = async (
+  { env, spawn }: BoardHost,
+  board: Board,
+): Promise<Tracked | undefined> => {
+  const view = await gitView(board);
+  if (view === undefined) {
+    return undefined;
+  }
+  const { checkout, gitDirectory, inside, isOutside } = view;
+  const places = [...new Set([BOARD_DIRECTORY, ...(isOutside ? [] : [inside])])];
+  const listed = await Promise.all(
+    places.map(async (place) => {
+      // The `./` keeps git from reading a name that starts with a colon as pathspec magic.
+      const answer = await git({ cwd: checkout, env, spawn }, [
+        '--git-dir',
+        gitDirectory,
+        '--work-tree',
+        checkout,
+        'ls-files',
+        '-z',
+        '--',
+        `./${place}`,
+      ]);
+      if (answer.code !== 0) {
+        throw gitFailure(answer.stderr);
+      }
+      const files = answer.stdout.split('\0').filter(Boolean);
+      if (place === BOARD_DIRECTORY) {
+        return { files, roots: files.length > 0 ? [place] : [] };
+      }
+      const owned = await Promise.all(files.map((file) => isBoardFile(view, file)));
+      const own = files.filter((_, index) => owned[index] === true);
+      return { files: own, roots: own };
+    }),
+  );
+  const files = listed.flatMap((found) => found.files);
+  return files.length === 0
+    ? undefined
+    : { checkout, files, gitDirectory, roots: listed.flatMap(({ roots }) => roots) };
+};
+
+/** Whether the ignore file is a symbolic link, which git does not read. */
+export const isIgnoreFileLink = (board: Board): Promise<boolean> =>
+  isSymbolicLink(ignoreFile(board));
+
 /**
  * Whether git's ignore rules hide the files in `BOARD_FILES` and `temporaryConfig`, the name in the
  * board directory that the config is first written under. Answers `undefined` outside git, where
@@ -349,17 +488,15 @@ export const resolveBoard = async (host: BoardHost): Promise<FoundBoard> => {
  */
 export const hiddenFromGit = async (
   { env, spawn }: BoardHost,
-  { databaseHome, directory }: Board,
+  board: Board,
   temporaryConfig: string,
 ): Promise<boolean | undefined> => {
-  if (dirname(databaseHome) === directory) {
+  const view = await gitView(board);
+  if (view === undefined) {
     return undefined;
   }
-  const checkout = await realpath(dirname(directory));
-  // Git does not follow a symbolic link, so the board is asked about by its real path.
-  const inside = relative(checkout, await realpath(directory));
-  const steps = inside.split(sep);
-  if (isAbsolute(inside) || steps[0] === '..' || steps.includes('.git')) {
+  const { checkout, gitDirectory, inside, isOutside } = view;
+  if (isOutside) {
     return true;
   }
   // The `./` keeps git from reading a name that starts with a colon as pathspec magic.
@@ -368,7 +505,7 @@ export const hiddenFromGit = async (
   // `--no-index` asks about the rules alone.
   const checked = await git({ cwd: checkout, env, spawn }, [
     '--git-dir',
-    dirname(dirname(databaseHome)),
+    gitDirectory,
     '--work-tree',
     checkout,
     'check-ignore',

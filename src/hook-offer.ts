@@ -12,18 +12,49 @@ type OfferContext = Pick<
 > &
   Parameters<typeof confirm>[0];
 
-/**
- * Whether a row of `lif hooks status` is for an agent on this machine that lacks the hook. The
- * plugin also reports an agent that is gone, when lif added the hook to it earlier.
- */
-const lacksHook = async (row: unknown): Promise<boolean> =>
+export type HookRow = {
+  readonly agent: string;
+  readonly state: string;
+  /** The agent's settings file. */
+  readonly file: string;
+};
+
+const isHookRow = (row: unknown): row is HookRow =>
   typeof row === 'object' &&
   row !== null &&
+  'agent' in row &&
+  typeof row.agent === 'string' &&
   'state' in row &&
-  row.state === 'missing' &&
+  typeof row.state === 'string' &&
   'file' in row &&
-  typeof row.file === 'string' &&
-  (await isDirectory(dirname(row.file)));
+  typeof row.file === 'string';
+
+/**
+ * Whether the row is for an agent that is gone. The plugin still reports one when lif added the hook
+ * to it earlier, and `lif hooks install` cannot add it again.
+ */
+const isGone = async ({ file, state }: HookRow): Promise<boolean> =>
+  state === 'missing' && !(await isDirectory(dirname(file)));
+
+/**
+ * What `lif hooks status` reports, one row for each agent on this machine, or why it cannot say.
+ * Answers `undefined` when the run is cancelled.
+ */
+export const hookStatus = async (
+  invoke: OfferContext['invoke'],
+): Promise<{ readonly rows: readonly HookRow[] } | { readonly reason: string } | undefined> => {
+  const status = await invoke(['hooks', 'status'], {}, { view: 'json' });
+  if (status.status === 'failed') {
+    return { reason: status.form.message };
+  }
+  if (status.status === 'cancelled') {
+    return undefined;
+  }
+  const answer: unknown = JSON.parse(status.output);
+  const rows = Array.isArray(answer) ? answer.filter(isHookRow) : [];
+  const gone = await Promise.all(rows.map(isGone));
+  return { rows: rows.filter((_, index) => gone[index] === false) };
+};
 
 /** Says why the hook was not added. The board is made by now, so the run goes on. */
 const warnNotAdded = async (reason: string, { out, style }: OfferContext): Promise<void> => {
@@ -40,18 +71,16 @@ export const offerHook = async (context: OfferContext): Promise<void> => {
   if (host.platform === 'win32') {
     return;
   }
-  const status = await invoke(['hooks', 'status'], {}, { view: 'json' });
-  if (status.status === 'failed') {
-    await warnNotAdded(status.form.message, context);
+  const status = await hookStatus(invoke);
+  if (status === undefined) {
     return;
   }
-  if (status.status === 'cancelled') {
+  if ('reason' in status) {
+    await warnNotAdded(status.reason, context);
     return;
   }
   // No row means that no agent was found.
-  const rows: unknown = JSON.parse(status.output);
-  const lacking = await Promise.all(Array.isArray(rows) ? rows.map(lacksHook) : []);
-  if (!lacking.includes(true)) {
+  if (!status.rows.some(({ state }) => state === 'missing')) {
     return;
   }
   if (!interactive) {

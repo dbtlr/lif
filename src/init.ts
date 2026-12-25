@@ -4,7 +4,7 @@ import { basename, dirname, join } from 'node:path';
 import { Command, escapeControlCharacters, FatalError } from '@loomcli/core';
 import { text } from '@loomcli/prompts';
 
-import { hiddenFromGit, resolveBoard } from './board';
+import { hiddenFromGit, IGNORE_ALL, resolveBoard } from './board';
 import type { Board, BoardHost } from './board';
 import { codeOf, defaultConfig } from './config';
 import { isSymbolicLink } from './files';
@@ -27,9 +27,6 @@ const exists = async (path: string): Promise<boolean> => {
     return false;
   }
 };
-
-/** The ignore file lif writes, which hides the whole board directory, itself included. */
-const IGNORE_ALL = '*\n';
 
 const temporaryFor = (file: string): string => `${file}.${crypto.randomUUID()}`;
 
