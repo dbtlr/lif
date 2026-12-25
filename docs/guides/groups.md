@@ -39,6 +39,21 @@ the parent must have, and nothing is written.
 
 Put a task you already have in a group with `lif edit app-1 --group g2`.
 
+## Say where a group is headed
+
+The order of tasks says what comes first. It cannot say why, or what may give
+way. A direction holds that.
+
+```sh
+lif direction g2 "Ship single-use links first. The email copy can slip."
+lif tree
+```
+
+The tree shows the first line under the group, after `>`, and
+`lif group show g2` prints the whole text. Without a group, `lif direction`
+prints or sets the direction of the project, which the tree does not show.
+See the [command reference](../reference/commands.md#direction).
+
 ## Finish a group
 
 A group has no state of its own. It is finished when it holds at least one

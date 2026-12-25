@@ -4,7 +4,7 @@ import type { View, ViewContext } from '@loomcli/core';
 import { records } from '@loomcli/plugins/records';
 
 import type { Group, Outline, Progress } from './outline';
-import { groupRefText, printedLine, stateText } from './task';
+import { groupRefText, printedLine, printedText, stateText } from './task';
 import type { GroupRef, Task } from './task';
 
 /** The columns a line of text takes, as `printedLine` shows it and before any style. */
@@ -43,6 +43,7 @@ const flagOf = ({ fit, parentLevel }: Group): string | undefined => {
 type Line =
   | { readonly group: Group; readonly indent: string }
   | { readonly task: Task; readonly indent: string }
+  | { readonly direction: string; readonly indent: string }
   | { readonly heading: string };
 
 /** The part of a group's line that its progress follows. */
@@ -66,6 +67,9 @@ const printedLines = (lines: readonly Line[], context: ViewContext): string[] =>
     if ('heading' in line) {
       return line.heading;
     }
+    if ('direction' in line) {
+      return `${line.indent}> ${printedLine(line.direction, context)}`;
+    }
     if ('group' in line) {
       const head = line.indent + groupHead(line.group);
       return `${printedLine(head, context)}${padding(head, column)}   ${progressText(line.group.progress)}`;
@@ -77,8 +81,17 @@ const printedLines = (lines: readonly Line[], context: ViewContext): string[] =>
   });
 };
 
+/** The first line of a group's direction that has text, set where the group's name starts. */
+const directionLines = ({ direction, id }: Group, indent: string): Line[] => {
+  const first = direction?.split(/\r\n|[\n\r]/).find((line) => line.trim() !== '');
+  return first === undefined
+    ? []
+    : [{ direction: first, indent: `${indent}${' '.repeat(widthOf(id) + 2)}` }];
+};
+
 const groupLines = (group: Group, indent: string): Line[] => [
   { group, indent },
+  ...directionLines(group, indent),
   ...group.groups.flatMap((nested) => groupLines(nested, `${indent}  `)),
   ...group.tasks.map((task) => ({ indent: `${indent}  `, task })),
 ];
@@ -102,10 +115,11 @@ type Fields = {
   readonly level: Group;
   readonly parent: GroupRef | null;
   readonly progress: Progress;
+  readonly direction: string | null;
 };
 
-/** The record of a group, with a line for its parent only when it has one. */
-const layout = (nested: boolean) =>
+/** The record of a group, with lines for its parent and its direction only when it has them. */
+const layout = ({ directed, nested }: { readonly directed: boolean; readonly nested: boolean }) =>
   records<Fields>({
     fields: [
       'id',
@@ -128,6 +142,15 @@ const layout = (nested: boolean) =>
           ]
         : []),
       { format: (progress) => progressText(progress), key: 'progress' },
+      ...(directed
+        ? [
+            {
+              format: (direction: string | null, _: Fields, context: ViewContext) =>
+                direction === null ? '' : printedText(direction, context),
+              key: 'direction' as const,
+            },
+          ]
+        : []),
     ],
     identifier: 'id',
   });
@@ -135,9 +158,9 @@ const layout = (nested: boolean) =>
 /** One group as a record. */
 export const groupRecord: View<Group> = {
   render: (group, context) => {
-    const { id, name, parent, progress } = group;
-    const view = layout(parent !== null);
-    return view.row({ id, level: group, name, parent, progress }, 0, context);
+    const { direction, id, name, parent, progress } = group;
+    const view = layout({ directed: direction !== null, nested: parent !== null });
+    return view.row({ direction, id, level: group, name, parent, progress }, 0, context);
   },
 };
 
