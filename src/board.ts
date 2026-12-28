@@ -5,6 +5,7 @@ import { escapeControlCharacters, FatalError } from '@loomcli/core';
 import type { Host } from '@loomcli/core';
 
 import { isDirectory, isFile, isSame, isSymbolicLink } from './files';
+import { findGit } from './git-program';
 import { refuseSplitBoard } from './refusals';
 
 const BOARD_DIRECTORY = '.lif';
@@ -82,10 +83,32 @@ export class NoBoardError extends FatalError {
   override name = 'NoBoardError';
 }
 
-/** Runs `git` for the working directory, ignoring variables that would point it elsewhere. */
-const git = async ({ cwd, env, spawn }: BoardHost, args: readonly string[]) => {
-  const exit = await spawn('git', args, {
-    cwd,
+/** The nearest directory at or above `start` that holds a board. */
+const boardAbove = async (start: string): Promise<string | undefined> => {
+  if (await isDirectory(join(start, BOARD_DIRECTORY))) {
+    return start;
+  }
+  const parent = dirname(start);
+  return parent === start ? undefined : boardAbove(parent);
+};
+
+const noGit = () =>
+  new FatalError(
+    'lif cannot run git. Install git outside this project, then run the command again.',
+  );
+
+/**
+ * Runs `git` in `directory`, ignoring variables that would point it elsewhere. Which `git` goes by
+ * the working directory of the run, whatever `directory` is.
+ */
+const git = async (host: BoardHost, args: readonly string[], directory = host.cwd) => {
+  const { env, spawn } = host;
+  const program = await findGit(host, boardAbove);
+  if (program === undefined) {
+    throw noGit();
+  }
+  const exit = await spawn(program, args, {
+    cwd: directory,
     // A git hook sets these, and the board is a fact of the working directory. `LC_ALL` keeps
     // git's messages in the words read below.
     env: {
@@ -99,7 +122,7 @@ const git = async ({ cwd, env, spawn }: BoardHost, args: readonly string[]) => {
     },
   }).exited;
   if (exit.kind !== 'exited') {
-    throw new FatalError('lif cannot run git. Install git, then run the command again.');
+    throw noGit();
   }
   return { code: exit.code, stderr: exit.stderr.text.trim(), stdout: exit.stdout.text };
 };
@@ -268,15 +291,6 @@ const repository = async (host: BoardHost): Promise<Repository | undefined> => {
     : { ...found, fault: { kind: 'unrecorded', option } };
 };
 
-/** The nearest directory at or above `start` that holds a board. */
-const boardAbove = async (start: string): Promise<string | undefined> => {
-  if (await isDirectory(join(start, BOARD_DIRECTORY))) {
-    return start;
-  }
-  const parent = dirname(start);
-  return parent === start ? undefined : boardAbove(parent);
-};
-
 /** Whether `directory` holds a config or a database, and is not only an empty board directory. */
 const holdsBoard = async (directory: string): Promise<boolean> =>
   (await isFile(join(directory, CONFIG_FILE))) || (await isFile(join(directory, DATABASE_FILE)));
@@ -436,10 +450,7 @@ export type Tracked = {
 };
 
 /** The files of the board directory that git tracks, or `undefined` when there are none. */
-export const trackedByGit = async (
-  { env, spawn }: BoardHost,
-  board: Board,
-): Promise<Tracked | undefined> => {
+export const trackedByGit = async (host: BoardHost, board: Board): Promise<Tracked | undefined> => {
   const view = await gitView(board);
   if (view === undefined) {
     return undefined;
@@ -449,7 +460,7 @@ export const trackedByGit = async (
   const listed = await Promise.all(
     places.map(async (place) => {
       // The `./` keeps git from reading a name that starts with a colon as pathspec magic.
-      const answer = await git({ cwd: checkout, env, spawn }, [
+      const args = [
         '--git-dir',
         gitDirectory,
         '--work-tree',
@@ -458,7 +469,8 @@ export const trackedByGit = async (
         '-z',
         '--',
         `./${place}`,
-      ]);
+      ];
+      const answer = await git(host, args, checkout);
       if (answer.code !== 0) {
         throw gitFailure(answer.stderr);
       }
@@ -487,7 +499,7 @@ export const isIgnoreFileLink = (board: Board): Promise<boolean> =>
  * there is nobody to ask. The board directory must exist.
  */
 export const hiddenFromGit = async (
-  { env, spawn }: BoardHost,
+  host: BoardHost,
   board: Board,
   temporaryConfig: string,
 ): Promise<boolean | undefined> => {
@@ -503,7 +515,7 @@ export const hiddenFromGit = async (
   const paths = [...BOARD_FILES, temporaryConfig].map((name) => `./${join(inside, name)}`);
   // Both options, because git run in the checkout may find another repository, or none.
   // `--no-index` asks about the rules alone.
-  const checked = await git({ cwd: checkout, env, spawn }, [
+  const args = [
     '--git-dir',
     gitDirectory,
     '--work-tree',
@@ -512,7 +524,8 @@ export const hiddenFromGit = async (
     '--no-index',
     '--',
     ...paths,
-  ]);
+  ];
+  const checked = await git(host, args, checkout);
   // 1 means that no path is ignored.
   if (checked.code > 1) {
     throw gitFailure(checked.stderr);

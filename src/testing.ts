@@ -5,6 +5,7 @@ import { processHandle } from '@loomcli/core';
 import { mockProcess } from '@loomcli/testing';
 
 import { lif } from './application';
+import { findGit } from './git-program';
 
 const host = processHandle();
 
@@ -21,7 +22,7 @@ const git = async ({
   cwd: string;
   env: Readonly<Record<string, string | undefined>>;
 }) => {
-  const exit = await host.spawn('git', args, {
+  const exit = await host.spawn(GIT, args, {
     cwd,
     env: {
       ...env,
@@ -41,11 +42,25 @@ const git = async ({
   return { code: exit.code, stderr: exit.stderr.text, stdout: exit.stdout.text };
 };
 
-export const programs = { git };
+/** The `git` of this machine, by the absolute path that lif finds on the `PATH` of a test. */
+export const GIT = (await findGit({ cwd: host.tmpdir, env: host.env })) ?? 'git';
 
-/** A mock process in `cwd` whose child `git` is real. */
+/** The `PATH` a test's lif has unless the test names one. */
+export const PATH = host.env.PATH ?? '';
+
+export const programs = { [GIT]: git };
+
+/** A mock process in `cwd` with this machine's `PATH`, whose child `git` is real. */
 export const mockIn = (cwd: string, fields: Parameters<typeof mockProcess>[0] = {}) =>
-  mockProcess({ cwd, programs, ...fields });
+  mockProcess({ cwd, programs, ...fields, env: { PATH, ...fields.env } });
+
+/** An executable `git` in `folder` that does nothing and fails, as a project could plant one. */
+export const plantGit = async (folder: string): Promise<string> => {
+  await mkdir(folder, { recursive: true });
+  const file = join(folder, 'git');
+  await writeFile(file, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  return file;
+};
 
 /** Runs `git` in `cwd` and answers its stdout, failing the test when git fails. */
 export const runGit = async (cwd: string, ...args: string[]): Promise<string> => {

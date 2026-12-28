@@ -64,8 +64,18 @@ a board it prints nothing. It does not run when a session is resumed or
 forked: that session keeps the earlier guide, so after a config change, have
 the agent run `lif guide`. The hook starts lif without the project's
 `bunfig.toml`, `.env`, and `tsconfig.json`, so those files cannot make it run
-the project's code. Like every lif command, it runs the `git` that your PATH
-finds first.
+the project's code.
+
+Like every lif command, the hook never runs a `git` that belongs to the
+project. lif runs the first `git` on your PATH that is outside it, and passes
+over a relative or empty PATH entry and a symbolic link that leads into or
+through the project. So lif does not use a `git` wrapper that you keep inside
+a project. The project is the nearest folder at or above the working directory
+that holds `.git`. In a linked worktree, it is the primary checkout too, unless
+the Git directory is a separate folder. Without a `.git`, it is the folder that
+holds the board, or else the working directory. Your home folder never counts
+as a project. When no `git` is left, lif fails as it does without git
+installed, and the hook prints nothing.
 
 `install` adds the hook to every agent it finds, leaves your other hooks as
 they are, and changes nothing the second time. `status` reports each agent's
