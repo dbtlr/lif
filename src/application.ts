@@ -4,7 +4,10 @@ import { format } from '@loomcli/plugins/format';
 import { help } from '@loomcli/plugins/help';
 import { helpPage } from '@loomcli/plugins/help/views';
 import { interaction } from '@loomcli/plugins/interaction';
+import { selfUpdate } from '@loomcli/plugins/self-update';
+import { version } from '@loomcli/plugins/version';
 
+import Package from '../package.json';
 import { add } from './add';
 import { depend } from './depend';
 import { direction } from './direction';
@@ -37,7 +40,11 @@ export const lif = new Application('lif', {
         { event: 'SessionStart', matcher: 'startup|clear|compact', run: ['guide', '--hook'] },
       ],
     }),
+    // Update notices would have lif contact GitHub in the background.
+    selfUpdate({ notices: false }),
+    version(),
   ],
+  version: Package.version,
 })
   .command(init)
   .command(add)

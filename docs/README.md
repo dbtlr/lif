@@ -1,6 +1,6 @@
 # lif documentation
 
-[Start your first project](getting-started.md) to build lif, create a local
+[Start your first project](getting-started.md) to install lif, create a local
 board, and follow a task from `todo` to `done`.
 
 | I want to… | Start here |
@@ -13,6 +13,7 @@ board, and follow a task from `todo` to `done`.
 | Find tasks by state, kind, or tag | [Filter the list](reference/commands.md#show-and-list) |
 | Explain the tags my project uses | [Define known tags](reference/commands.md#tag-untag-and-tags) |
 | Read command results in a script | [Use JSON and standard input](reference/commands.md#json-and-standard-input) |
+| Update lif | [Run `lif self-update`](reference/commands.md#self-update) |
 | Check that the board and its setup are in order | [Run `lif doctor`](reference/commands.md#doctor) |
 | Find the board or fix a sandbox write error | [Storage and worktrees](guides/storage.md) |
 
