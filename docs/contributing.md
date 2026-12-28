@@ -37,7 +37,7 @@ root so Bun loads the cleanup hook in [bunfig.toml](../bunfig.toml).
 The build writes the CLI and its supporting files to `dist/`.
 
 `bun run compile` writes `dist/lif`, a binary that runs without Bun. The tests
-compile it too, and run the commands in the [README](../README.md) against it.
+compile it too, and run the example in the [README](../README.md) against it.
 
 ## Before making a change
 

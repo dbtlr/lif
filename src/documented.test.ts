@@ -97,10 +97,13 @@ describe('the compiled lif', () => {
     ]);
 
     const installed = await shell('lif hooks install', places);
-    const settings = await readFile(join(places.home, '.claude', 'settings.json'), 'utf8');
+    const file = await readFile(join(places.home, '.claude', 'settings.json'), 'utf8');
+    const settings: { hooks: { SessionStart: { hooks: { command: string }[] }[] } } =
+      JSON.parse(file);
+    const command = settings.hooks.SessionStart[0]?.hooks[0]?.command ?? '';
 
     expect(installed.code).toBe(0);
-    expect(settings).toContain(`${join(places.bin, 'lif')} guide --hook`);
-    expect(await shell('lif guide --hook', places)).toEqual({ code: 0, stderr: '', stdout: '' });
+    expect(command).toEndWith(' guide --hook');
+    expect(await shell(command, places)).toEqual({ code: 0, stderr: '', stdout: '' });
   });
 });

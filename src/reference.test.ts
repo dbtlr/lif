@@ -11,7 +11,7 @@ const SHARED = new Set(['format', 'fields']);
 
 type Command = ReturnType<typeof lif.inspect>['root'];
 
-/** The spellings that help shows for `options`. */
+/** The long spellings that help shows for `options`. */
 const spellings = (options: Command['options']): string[] =>
   options
     .filter(({ hidden }) => !hidden)
@@ -26,7 +26,7 @@ const visible = (command: Command): Command[] =>
 const holds = (text: string, word: string): boolean =>
   new RegExp(`${word}(?![\\w-])`, 'u').test(text);
 
-test('the command reference covers every command and option that help shows', async () => {
+test('each section of the command reference names the commands and options that help shows for it', async () => {
   const reference = await readFile(REFERENCE, 'utf8');
   const sections = reference.split(/^## /mu).map((section) => {
     const [heading = '', ...body] = section.split('\n');

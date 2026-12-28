@@ -426,8 +426,9 @@ lif self-update 1.4.0
 
 Replaces lif with the newest release, or with the version you name, newer or
 older. It checks the download against the release’s checksums first. `--check`
-says what an update would do and changes nothing. `--channel next` follows
-releases published as `next` in place of the stable ones.
+says what an update would do and changes nothing. `--channel next` also
+considers releases published as `next`, and installs the newest of those and
+the stable ones.
 
 It replaces only a binary that `install.sh` put there and that has not changed
 since. A copy you built from source is left alone, and lif says so. The
@@ -465,8 +466,8 @@ null for the project, and the `direction`, or null. `next` returns the whole
 group. Each task in a group or in `tree` also has `waitsOn`, which is empty
 when it waits on nothing or is finished.
 
-With `--format json`, `--fields id,state` keeps only the top-level fields you
-name.
+On a task command, `--fields id,state` beside `--format json` keeps only the
+top-level fields you name.
 
 Use `-` to read UTF-8 text from a pipe with `add --body`, `edit --body`,
 `move --note`, or in place of the text for `note` and `direction`.
