@@ -94,10 +94,24 @@ with `lif init` in the top folder of the primary checkout.
 ## A damaged database
 
 If a command says that the database is damaged, lif cannot read some or all
-of the board. Restore `lif.db` from a copy. If you have none, move `lif.db`
-and any files beside it whose names start with `lif.db` to another folder.
-The next task command starts an empty database. The config is a separate file
-and stays as it is.
+of the board. First move `lif.db`, and every file beside it whose name starts
+with `lif.db`, to another folder. Then put a copy of `lif.db` back, if you
+have one. Without one, the next task command starts an empty database. The
+config is a separate file and stays as it is.
+
+**Do not put a copy beside the old files.** `lif.db-wal` is the log of the old
+database, and SQLite would write it into the copy, which can damage it too.
+Keep the files that you moved. The log can hold the only copy of recent tasks.
+
+An empty `lif.db`, a file of zero bytes, is damaged too. It is not a new
+board: on a file system with hard links, lif gives a new database its name
+only when it is complete. lif also stops when `lif.db` is missing from the
+shared Git directory and its log is still there and holds something. In both
+cases task commands and `lif doctor` say so and change nothing, and `lif init`
+does not relocate such a database.
+
+lif does not notice a log that is left alone in `.lif/`. If you move or delete
+a `lif.db` there, take the files beside it along.
 
 ## Separate Git directories
 

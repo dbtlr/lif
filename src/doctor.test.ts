@@ -266,7 +266,7 @@ describe('problems', () => {
 
     expect(codes(answer)).toEqual({ advice: ['hook-missing'], problems: ['database-unusable'] });
     expect(only(answer.problems).message).toContain(`The database at ${database} is damaged`);
-    expect(only(answer.problems).fix).toStartWith('Restore it from a copy.');
+    expect(only(answer.problems).fix).toStartWith('First move every file in that folder');
 
     await rm(database);
     await rm(`${database}-wal`, { force: true });
@@ -598,7 +598,7 @@ describe('problems', () => {
     expect(finding.code).toBe('database-unusable');
     expect(finding.message).toStartWith(`The database at ${database} is damaged (`);
     expect(finding.message).not.toContain('***');
-    expect(finding.fix).toStartWith('Restore it from a copy.');
+    expect(finding.fix).toStartWith('First move every file in that folder');
   });
 
   test('look in the index of the primary checkout, also from a git hook', async () => {
@@ -939,6 +939,35 @@ describe('advice', () => {
     await rm(aside);
 
     expect(await report(primary, home)).toMatchObject(nothing);
+  });
+});
+
+test('a folder where the database belongs is a problem', async () => {
+  const { database, home, primary } = await clean();
+  await rm(database);
+  await mkdir(database);
+
+  const answer = await report(primary, home);
+
+  expect(only(answer.problems).code).toBe('database-unusable');
+});
+
+describe('an empty database', () => {
+  test('is a problem, and no file changes', async () => {
+    const { database, home, primary } = await clean();
+    await writeFile(database, '');
+    await writeFile(`${database}-wal`, 'the only copy of recent tasks');
+    const before = await snapshot(join(database, '..'));
+
+    const answer = await report(primary, home);
+
+    const finding = only(answer.problems);
+
+    expect(finding.code).toBe('database-unusable');
+    expect(finding.message).toBe(`The database at ${database} is damaged (it is empty).`);
+    expect(finding.fix).toStartWith('First move every file in that folder');
+    expect(answer.exitCode).toBe(1);
+    expect(await snapshot(join(database, '..'))).toEqual(before);
   });
 });
 

@@ -24,7 +24,8 @@ export const KEEP_MARKER = 'keep-database-here';
 
 /**
  * The files whose names an ignore file must cover to hide the board, beside the temporary copy of the
- * config. The database's journal and the temporary copy of the ignore file are left out.
+ * config. The database's journal, the temporary copy of the ignore file, and the name that a new
+ * database is made under are left out.
  */
 const BOARD_FILES = [
   CONFIG_FILE,
