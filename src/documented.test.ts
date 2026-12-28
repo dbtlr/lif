@@ -6,6 +6,9 @@ import { temporaryDirectory } from './testing';
 
 const ROOT = join(import.meta.dir, '..');
 
+/** Long enough to compile lif on a busy machine. */
+const COMPILE_TIMEOUT_MS = 60_000;
+
 /** Runs a shell command in `cwd`, with every agent folder under `home` and `bin` first on PATH. */
 const shell = async (
   command: string,
@@ -62,48 +65,56 @@ const blocks = async (language: string): Promise<string[]> => {
 const oneLine = (text: string): string => text.trim().replaceAll(/\s+/gu, ' ');
 
 describe('the compiled lif', () => {
-  test("does what the README's example says", async () => {
-    const places = await compiled();
-    const [install, start, work, review, ...others] = await blocks('sh');
-    const [refusal] = await blocks('text');
-    const run = (command = '') => shell(command, places);
+  test(
+    "does what the README's example says",
+    async () => {
+      const places = await compiled();
+      const [install, start, work, review, ...others] = await blocks('sh');
+      const [refusal] = await blocks('text');
+      const run = (command = '') => shell(command, places);
 
-    // Only a release can answer the install command.
-    expect(install).toContain('/install.sh | sh');
-    expect(others).toEqual([]);
+      // Only a release can answer the install command.
+      expect(install).toContain('/install.sh | sh');
+      expect(others).toEqual([]);
 
-    expect(await run(start)).toMatchObject({ code: 0 });
-    expect(await run(work)).toMatchObject({ code: 0 });
+      expect(await run(start)).toMatchObject({ code: 0 });
+      expect(await run(work)).toMatchObject({ code: 0 });
 
-    const refused = await run('lif move 1 done');
+      const refused = await run('lif move 1 done');
 
-    expect(refused.code).toBe(1);
-    expect(oneLine(refused.stderr)).toBe(oneLine(refusal ?? ''));
+      expect(refused.code).toBe(1);
+      expect(oneLine(refused.stderr)).toBe(oneLine(refusal ?? ''));
 
-    expect(await run(review)).toMatchObject({ code: 0 });
-    expect(await run('lif move 1 done')).toMatchObject({ code: 0 });
+      expect(await run(review)).toMatchObject({ code: 0 });
+      expect(await run('lif move 1 done')).toMatchObject({ code: 0 });
 
-    const shown = await run('lif show 1');
+      const shown = await run('lif show 1');
 
-    expect(shown.stdout).toContain('Tested reuse.');
-  });
+      expect(shown.stdout).toContain('Tested reuse.');
+    },
+    COMPILE_TIMEOUT_MS,
+  );
 
-  test("installs a hook that is silent without a board and runs none of the project's code", async () => {
-    const places = await compiled();
-    await Promise.all([
-      writeFile(join(places.cwd, 'setup.ts'), 'console.log("ran");\n'),
-      writeFile(join(places.cwd, 'bunfig.toml'), 'preload = ["./setup.ts"]\n'),
-      writeFile(join(places.cwd, 'package.json'), '{\n<<<<<<< HEAD\n'),
-    ]);
+  test(
+    "installs a hook that is silent without a board and runs none of the project's code",
+    async () => {
+      const places = await compiled();
+      await Promise.all([
+        writeFile(join(places.cwd, 'setup.ts'), 'console.log("ran");\n'),
+        writeFile(join(places.cwd, 'bunfig.toml'), 'preload = ["./setup.ts"]\n'),
+        writeFile(join(places.cwd, 'package.json'), '{\n<<<<<<< HEAD\n'),
+      ]);
 
-    const installed = await shell('lif hooks install', places);
-    const file = await readFile(join(places.home, '.claude', 'settings.json'), 'utf8');
-    const settings: { hooks: { SessionStart: { hooks: { command: string }[] }[] } } =
-      JSON.parse(file);
-    const command = settings.hooks.SessionStart[0]?.hooks[0]?.command ?? '';
+      const installed = await shell('lif hooks install', places);
+      const file = await readFile(join(places.home, '.claude', 'settings.json'), 'utf8');
+      const settings: { hooks: { SessionStart: { hooks: { command: string }[] }[] } } =
+        JSON.parse(file);
+      const command = settings.hooks.SessionStart[0]?.hooks[0]?.command ?? '';
 
-    expect(installed.code).toBe(0);
-    expect(command).toEndWith(' guide --hook');
-    expect(await shell(command, places)).toEqual({ code: 0, stderr: '', stdout: '' });
-  });
+      expect(installed.code).toBe(0);
+      expect(command).toEndWith(' guide --hook');
+      expect(await shell(command, places)).toEqual({ code: 0, stderr: '', stdout: '' });
+    },
+    COMPILE_TIMEOUT_MS,
+  );
 });
