@@ -2,15 +2,10 @@
 import { processHandle } from '@loomcli/core';
 
 import { lif } from './application';
+import { isolatedProgram } from './program';
 
-// The words that start lif again, which the session-start hook is installed with. Bun reads
-// `bunfig.toml`, `.env`, and `tsconfig.json` from the working directory before lif runs, so without
-// these flags the hook would run the code of whichever project a session opens in. A compiled lif is
-// one word.
-const [runtime = '', ...script] = processHandle().program;
-const program =
-  script.length === 0
-    ? [runtime]
-    : [runtime, '--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', ...script];
+const { program, undecoded } = processHandle();
 
-await lif.run({ process: processHandle({ program }) });
+// Loom does not check a program it is given, so what it found in its own is passed on. Without that,
+// the hook could be installed with a path that does not exist.
+await lif.run({ process: processHandle({ program: isolatedProgram(program), undecoded }) });
