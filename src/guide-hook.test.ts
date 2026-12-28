@@ -10,6 +10,8 @@ import {
   boardWithWorktree,
   editConfig,
   onTerminal,
+  PATH,
+  plantGit,
   runGit,
   runLif,
   snapshot,
@@ -254,6 +256,24 @@ describe('where there is no board', () => {
 
     expect(await hook(cwd, { programs: {} })).toBe('');
   });
+});
+
+test('the hook passes over a git of the project, and still prints the guide', async () => {
+  const cwd = await board();
+  const bin = join(cwd, 'node_modules', '.bin');
+  await plantGit(bin);
+  const guide = await hook(cwd);
+
+  expect(await hook(cwd, { env: { PATH: `${bin}:${PATH}` } })).toBe(guide);
+  expect(guide).not.toBe('');
+});
+
+test('the hook prints nothing when the project has the only git', async () => {
+  const cwd = await board();
+  const bin = join(cwd, 'node_modules', '.bin');
+  await plantGit(bin);
+
+  expect(await hook(cwd, { env: { PATH: bin } })).toBe('');
 });
 
 test('the hook uses a database left behind where it is, and says nothing about it', async () => {
