@@ -266,11 +266,12 @@ A direction is a short text that says where the project, or one
 
 With no group ID, the command works on the project's direction. A single
 argument written as a group ID, such as `app-g2` or `g2`, names a group. One
-with another prefix is refused, so an ID from before you edited the prefix
-cannot replace the project's text. Any other single argument is the
-project's new text. To store a text that is written as a group ID, pipe it
-in with `-`. With two arguments, the first is the group and the second its
-new text.
+with another prefix is refused, so a group ID from before you edited the
+prefix cannot replace the project's text. A task ID, such as `app-1` or `1`, is
+refused too, because a task has no direction. Any other single argument is
+the project's new text. To store a text that is written as an ID, pipe it in
+with `-`. With two arguments, the first is the group and the second its new
+text.
 
 Without a text, `direction` prints what is there, or says that there is none.
 A new text replaces the whole of the old one and is kept exactly as written,

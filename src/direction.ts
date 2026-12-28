@@ -8,7 +8,7 @@ import type { Config } from './config';
 import { readProjectDirection, writeGroupDirection, writeProjectDirection } from './directions';
 import { foundGroup } from './group-rule';
 import { listGroups } from './groups';
-import { formatGroupId, groupNumberIn, parseGroupId } from './id';
+import { formatGroupId, groupNumberIn, isWrittenAsId, parseGroupId } from './id';
 import { openBoard, read, write } from './store';
 import { printedText } from './task';
 
@@ -20,6 +20,11 @@ export class EmptyDirectionError extends FatalError {
 export class ClearWithTextError extends FatalError {
   static override readonly code: string = 'clear-with-text';
   override name = 'ClearWithTextError';
+}
+
+export class TaskDirectionError extends FatalError {
+  static override readonly code: string = 'direction-of-task';
+  override name = 'TaskDirectionError';
 }
 
 /** The text that stdin holds, for a `-` in place of the text. */
@@ -101,12 +106,21 @@ const requireText = (text: string, id: string | null): void => {
   );
 };
 
+/** Refuses a task ID in place of the project's text, which would replace the text by mistake. */
+const requireNoTaskId = ({ prefix }: Config, text: string): void => {
+  if (isWrittenAsId(prefix, text)) {
+    throw new TaskDirectionError(
+      `${text} names a task, and only the project and groups have a direction. Nothing was changed. Name a group by its ID, such as ${formatGroupId(prefix, 2)}. To store ${text} as the project's text, pipe it in with \`-\`.`,
+    );
+  }
+};
+
 export const direction = new Command('direction', {
   description: 'Print, set, or clear where the project, or one group, is headed.',
 })
   .argument('group', {
     description:
-      'The group ID, such as g3. Given alone, text that is no group ID is the new project text.',
+      'The group ID, such as g3. Given alone, text that is no ID is the new project text.',
   })
   .argument('text', { description: 'The new text. "-" reads it from stdin.' })
   .option('clear', { description: 'Remove the direction.', type: 'boolean' })
@@ -163,6 +177,9 @@ export const direction = new Command('direction', {
         const current = read(database, () => directionOf(database, config, group));
         await out.results({ [OUTCOME]: 'read', direction: current, group: id });
         return;
+      }
+      if (group === null && piped === undefined) {
+        requireNoTaskId(config, text);
       }
       requireText(text, id);
       const outcome = changeDirection(database, config, group, text);

@@ -181,6 +181,49 @@ describe('lif direction', () => {
     expect(await run(cwd, 'direction')).toBe('lif-g1\n');
   });
 
+  test.each(['lif-1', '1', 'lif-99', '99'])(
+    'refuses the task ID %s in place of the text, and keeps the text',
+    async (id) => {
+      const cwd = await board();
+      await run(cwd, 'add', 'Refund API');
+      await run(cwd, 'direction', 'Kept');
+
+      const said = await refusal(cwd, 'direction', id);
+
+      expect(said).toContain(`${id} names a task`);
+      expect(said).toContain('lif-g2');
+      expect(await run(cwd, 'direction')).toBe('Kept\n');
+    },
+  );
+
+  test('takes a task ID as the text from stdin', async () => {
+    const cwd = await board();
+
+    await runLif(cwd, ['direction', '-'], { stdin: 'lif-1' });
+
+    expect(await run(cwd, 'direction')).toBe('lif-1\n');
+  });
+
+  test.each(['covid-19', 'web-1', 'lif-1 first', '1.5', 'lif-x1'])(
+    'takes %s, which is no task ID here, as the text',
+    async (text) => {
+      const cwd = await board();
+
+      await run(cwd, 'direction', text);
+
+      expect(await run(cwd, 'direction')).toBe(`${text}\n`);
+    },
+  );
+
+  test('asks for a group ID when a task ID is given with a text or --clear', async () => {
+    const cwd = await board();
+    await run(cwd, 'direction', 'Kept');
+
+    expect(await refusal(cwd, 'direction', 'lif-1', 'New')).toContain('not a group ID');
+    expect(await refusal(cwd, 'direction', 'lif-1', '--clear')).toContain('not a group ID');
+    expect(await run(cwd, 'direction')).toBe('Kept\n');
+  });
+
   test('goes with its group when the group is removed', async () => {
     const cwd = await board();
     await run(cwd, 'direction', 'g2', 'Gone soon');
