@@ -1,12 +1,29 @@
 import { Database } from 'bun:sqlite';
 import { describe, expect, test } from 'bun:test';
-import { chmod, copyFile, link, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  copyFile,
+  link,
+  mkdir,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import type { Board } from './board';
 import { MIGRATIONS } from './migrations';
-import { openStore, relocateDatabase, write } from './store';
-import { boardLeftBehind, onTerminal, runLif, snapshot, temporaryDirectory } from './testing';
+import { DatabaseError, openStore, relocateDatabase, write } from './store';
+import {
+  boardLeftBehind,
+  boardWithWorktree,
+  onTerminal,
+  runLif,
+  snapshot,
+  temporaryDirectory,
+} from './testing';
 
 const boardIn = async (): Promise<Board> => {
   const root = await temporaryDirectory();
@@ -287,6 +304,202 @@ describe('a damaged database', () => {
   });
 });
 
+/** Cuts the database to nothing, beside files that hold what SQLite has not yet put in it. */
+const empty = async (file: string) => {
+  await writeFile(file, '');
+  await writeFile(`${file}-wal`, 'the only copy of recent tasks');
+  await writeFile(`${file}-shm`, 'its index');
+};
+
+const EMPTY =
+  'is damaged (it is empty). First move every file in that folder whose name starts with lif.db elsewhere.';
+
+describe('an empty database', () => {
+  test.each([[['list']], [['add', 'Second']], [['show', '1']], [['guide']]])(
+    'stops lif %p, and no file changes',
+    async (argv) => {
+      const { file, root } = await spoiled(empty);
+      const before = await snapshot(dirname(file));
+
+      const mock = await runLif(root, argv);
+
+      expect(mock.exitCode).toBe(1);
+      expect(mock.stderr.text).toContain(`The database at ${file} ${EMPTY}`);
+      expect(await snapshot(dirname(file))).toEqual(before);
+    },
+  );
+
+  test('is a database failure', async () => {
+    const board = await boardIn();
+    await mkdir(dirname(board.database));
+    await empty(board.database);
+
+    const failed = openStore(board);
+
+    await expect(failed).rejects.toBeInstanceOf(DatabaseError);
+    expect(await readFile(`${board.database}-wal`, 'utf8')).toBe('the only copy of recent tasks');
+  });
+
+  test.each([
+    ['list', {}],
+    ['list', onTerminal()],
+    ['init', {}],
+    ['init', onTerminal()],
+  ])('left behind stops lif %s, which neither asks nor relocates it', async (command, fields) => {
+    const { from, root, to } = await boardLeftBehind();
+    await empty(from);
+    const before = await snapshot(dirname(from));
+
+    const mock = await runLif(root, [command], fields);
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stderr.text).toContain(`The database at ${from} ${EMPTY}`);
+    expect(mock.stderr.text).not.toContain('Relocate');
+    expect(mock.stderr.text).not.toContain('relocate');
+    expect(await snapshot(dirname(from))).toEqual(before);
+    await expect(readdir(dirname(to))).rejects.toThrow();
+  });
+
+  test('left behind stops lif when only the log is where the database belongs', async () => {
+    const { root, to } = await boardLeftBehind();
+    await mkdir(dirname(to));
+    await writeFile(`${to}-wal`, 'the only copy of recent tasks');
+    const before = await snapshot(root);
+
+    const listed = await runLif(root, ['list']);
+    const checked = await runLif(root, ['doctor']);
+
+    expect(listed.exitCode).toBe(1);
+    expect(listed.stderr.text).toContain(`${to} is missing, but its log is still there`);
+    expect(checked.stdout.text).toContain(`${to} is missing, but its log is still there`);
+    expect(await snapshot(root)).toEqual(before);
+  });
+
+  test('is not made by a relocation beside the log of another database', async () => {
+    const paths = await boardLeftBehind();
+    await mkdir(dirname(paths.to));
+    await writeFile(`${paths.to}-wal`, 'the only copy of recent tasks');
+    const before = await snapshot(paths.root);
+
+    await expect(relocateDatabase(leftBehind(paths))).rejects.toThrow('its log is still there');
+
+    expect(await snapshot(paths.root)).toEqual(before);
+  });
+
+  test('is not relocated when it is emptied after the question', async () => {
+    const paths = await boardLeftBehind();
+    await empty(paths.from);
+    const before = await snapshot(dirname(paths.from));
+
+    await expect(relocateDatabase(leftBehind(paths))).rejects.toBeInstanceOf(DatabaseError);
+
+    expect(await snapshot(dirname(paths.from))).toEqual(before);
+    await expect(readdir(dirname(paths.to))).rejects.toThrow();
+  });
+});
+
+/** The files beside the database but those of SQLite, which it keeps there on macOS. */
+const otherNames = async ({ database }: Board): Promise<string[]> => {
+  const names = await readdir(dirname(database));
+  return names.filter((name) => !/^lif\.db(?:-wal|-shm)?$/.test(name));
+};
+
+describe('a new database', () => {
+  test('is whole when it gets its name, and leaves no other file', async () => {
+    const board = await boardIn();
+
+    const database = await openStore(board);
+    database.close();
+
+    expect(await otherNames(board)).toEqual([]);
+    expect(versionOf(board.database)).toBe(MIGRATIONS.length);
+  });
+
+  test('is not made beside the log of one that is missing, and no file changes', async () => {
+    const { file, root } = await spoiled(async (path) => {
+      await writeFile(`${path}-wal`, 'the only copy of recent tasks');
+      await rm(path);
+    });
+    const before = await snapshot(dirname(file));
+
+    const listed = await runLif(root, ['list']);
+    const checked = await runLif(root, ['doctor']);
+
+    expect(listed.exitCode).toBe(1);
+    expect(listed.stderr.text).toContain(`${file} is missing, but its log is still there`);
+    expect(checked.stdout.text).toContain('is missing, but its log is still there');
+    expect(await snapshot(dirname(file))).toEqual(before);
+  });
+
+  test('that still has the name it was made under loses it before it is opened', async () => {
+    const board = await boardIn();
+    const made = await openStore(board);
+    made.close();
+    const other = `${board.database}.${crypto.randomUUID()}`;
+    await link(board.database, other);
+    const kept = `${board.database}.backup`;
+    await writeFile(kept, 'a copy');
+
+    const database = await openStore(board);
+    database.close();
+
+    expect(await otherNames(board)).toEqual(['lif.db.backup']);
+  });
+
+  test('leaves alone another name that a person gave the database', async () => {
+    const board = await boardIn();
+    const made = await openStore(board);
+    made.close();
+    await link(board.database, `${board.database}.before-cleanup`);
+
+    const database = await openStore(board);
+    database.close();
+
+    expect(await otherNames(board)).toEqual(['lif.db.before-cleanup']);
+  });
+
+  test('is made where a link leads that nothing is at yet', async () => {
+    const { primary } = await boardWithWorktree();
+    const home = join(primary, '.git', 'lif');
+    const elsewhere = await temporaryDirectory();
+    await mkdir(home);
+    await symlink(join(elsewhere, 'lif.db'), join(home, 'lif.db'));
+
+    await runLif(primary, ['add', 'One']);
+
+    expect(await titles(primary)).toEqual(['One']);
+    expect(await Bun.file(join(elsewhere, 'lif.db')).exists()).toBe(true);
+  });
+
+  test('takes both of two first commands run together', async () => {
+    const main = join(import.meta.dir, 'main.ts');
+    const add = async (root: string, title: string) => {
+      const ran = Bun.spawn([process.execPath, '--no-env-file', main, 'add', title], {
+        cwd: root,
+        env: { GIT_CEILING_DIRECTORIES: dirname(root), HOME: root, PATH: process.env.PATH },
+        stderr: 'pipe',
+        stdout: 'ignore',
+      });
+      return { code: await ran.exited, stderr: await new Response(ran.stderr).text() };
+    };
+
+    const round = async () => {
+      const root = await temporaryDirectory();
+      await runLif(root, ['init', '--prefix', 'lif']);
+
+      const runs = await Promise.all([add(root, 'One'), add(root, 'Two')]);
+
+      expect(runs).toEqual([
+        { code: 0, stderr: '' },
+        { code: 0, stderr: '' },
+      ]);
+      expect((await titles(root)).toSorted()).toEqual(['One', 'Two']);
+    };
+
+    await Promise.all(Array.from({ length: 10 }, round));
+  }, 30_000);
+});
+
 const titles = async (cwd: string): Promise<string[]> => {
   const mock = await runLif(cwd, ['list', '--format', 'json']);
   return JSON.parse(mock.stdout.text).map((task: { title: string }) => task.title);
@@ -338,7 +551,9 @@ describe('a database left behind, off a terminal', () => {
   test('is not used when a database is also where it belongs', async () => {
     const { root, to } = await boardLeftBehind();
     await mkdir(dirname(to));
-    await writeFile(to, '');
+    const started = new Database(to, { create: true });
+    started.run('PRAGMA journal_mode = WAL');
+    started.close();
 
     const listed = await runLif(root, ['list', '--format', 'json']);
 

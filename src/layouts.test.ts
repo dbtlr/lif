@@ -338,5 +338,5 @@ test('lif init says that a left-behind database is damaged', async () => {
 
   expect(init.exitCode).toBe(1);
   expect(init.stderr.text).toContain(`${from} is damaged`);
-  expect(init.stderr.text).toContain('Restore it from a copy');
+  expect(init.stderr.text).toContain('Then restore the database from a copy');
 });

@@ -1,6 +1,16 @@
 import { Database, SQLiteError } from 'bun:sqlite';
 import { existsSync } from 'node:fs';
-import { access, constants, mkdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import {
+  access,
+  constants,
+  link,
+  mkdir,
+  readdir,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
 import { escapeControlCharacters, FatalError } from '@loomcli/core';
@@ -12,7 +22,7 @@ import { KEEP_MARKER, requireBoard } from './board';
 import type { Board, FoundBoard } from './board';
 import { readConfig } from './config';
 import { MIGRATIONS } from './migrations';
-import { linkCheckout } from './refusals';
+import { linkCheckout, sentence } from './refusals';
 
 /** How long a writer waits for another one before it gives up. */
 const BUSY_TIMEOUT_MS = 5000;
@@ -69,11 +79,18 @@ const isDamage = (error: unknown): error is SQLiteError =>
   (/^SQLITE_(?:CORRUPT|NOTADB)/.test(error.code ?? '') ||
     /^no such (?:table|column)/.test(error.message));
 
+/**
+ * How to go on without what is there. Everything is moved first, because SQLite would write the log
+ * of the old database into a copy put beside it.
+ */
+const setAside = (path: string): string =>
+  `first move every file in that folder whose name starts with ${escapeControlCharacters(basename(path))} elsewhere. Then restore the database from a copy, or without one, lif starts an empty one.`;
+
 /** The failure for a database that is no lif database, or no longer a whole one. */
 const damaged = (path: string, detail: string, options?: ErrorOptions): DatabaseError =>
   new DatabaseError(
     `The database at ${escapeControlCharacters(path)} is damaged (${escapeControlCharacters(detail)}).`,
-    `Restore it from a copy. Without one, move it and the files beside it whose names start with ${escapeControlCharacters(basename(path))} elsewhere, and lif starts an empty one.`,
+    sentence(setAside(path)),
     options,
   );
 
@@ -200,8 +217,138 @@ const exists = async (path: string): Promise<boolean> => {
   }
 };
 
+const sizeOf = async (path: string): Promise<number | undefined> => {
+  try {
+    const file = await stat(path);
+    return file.isFile() ? file.size : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Fails when the database is an empty file, or is missing beside a log that holds something. It is
+ * asked before SQLite opens the file, because SQLite deletes the log beside an empty database, which
+ * can hold the only copy of recent tasks. Where the file system has hard links, lif itself never
+ * leaves an empty one: see `publishNew`.
+ */
+const requireContent = async (path: string): Promise<void> => {
+  const size = await sizeOf(path);
+  if (size === 0) {
+    throw damaged(path, 'it is empty');
+  }
+  if (size !== undefined) {
+    return;
+  }
+  const logs = await Promise.all(['-wal', '-journal'].map((suffix) => sizeOf(`${path}${suffix}`)));
+  // Asked last, because another process can have made the database since.
+  if (logs.some((logged) => logged !== undefined && logged > 0) && !(await exists(path))) {
+    throw new DatabaseError(
+      `The database at ${escapeControlCharacters(path)} is missing, but its log is still there, which can hold recent tasks.`,
+      `If you moved the database, put it back. Otherwise, ${setAside(path)}`,
+    );
+  }
+};
+
+/**
+ * Asks `requireContent` about the board's database, and about the place where it belongs when it is
+ * left behind, where only the log of another database can be.
+ */
+const requireBoardContent = async ({ database, databaseHome }: Board): Promise<void> => {
+  await requireContent(database);
+  if (database !== databaseHome) {
+    await requireContent(databaseHome);
+  }
+};
+
 /** A board, with what stands in the way of relocating its database, when that is known. */
 type OpenableBoard = Board & Pick<FoundBoard, 'checkoutFault'>;
+
+/** Removes a database with the files SQLite keeps beside it, which go first: no log stays alone. */
+const removeDatabase = async (path: string): Promise<void> => {
+  await Promise.all(
+    ['-journal', '-wal', '-shm'].map((suffix) => rm(`${path}${suffix}`, { force: true })),
+  );
+  await rm(path, { force: true });
+};
+
+/** Readies an open database for use: its waits, its log, and its schema. */
+const prepare = async (database: Database): Promise<void> => {
+  database.run(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+  await useWriteAheadLog(database);
+  database.run('PRAGMA foreign_keys = ON');
+  migrate(database);
+};
+
+/** Codes of a file system that has no hard links. */
+const NO_LINKS = new Set(['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EPERM']);
+
+/**
+ * Makes a new database whole under another name, and then gives it the name `path`, so that no other
+ * process and no killed run leaves a half-made one there. It never replaces one that is there.
+ * Answers `false` where the file system cannot do this, and SQLite must make the database itself.
+ */
+const publishNew = async (path: string): Promise<boolean> => {
+  const temporary = `${path}.${crypto.randomUUID()}`;
+  try {
+    const database = new Database(temporary, { create: true, readwrite: true, strict: true });
+    try {
+      await prepare(database);
+      // The log does not go with the file when it is linked.
+      database.run('PRAGMA wal_checkpoint(TRUNCATE)');
+    } finally {
+      database.close();
+    }
+    await link(temporary, path);
+    return true;
+  } catch (error) {
+    const code = storageCode(error) ?? '';
+    if (code === 'EEXIST') {
+      // A link that leads nowhere has the name too. SQLite makes the file that it leads to.
+      return await exists(path);
+    }
+    if (NO_LINKS.has(code)) {
+      return false;
+    }
+    throw error;
+  } finally {
+    await removeDatabase(temporary);
+  }
+};
+
+/** What `publishNew` and `copyTo` put after the name of a database that they make. */
+const MADE_UNDER = /^\.[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/;
+
+/**
+ * Removes the name that a new database was made under, when the run that made it has not done so yet. macOS
+ * fails the writes of a process that has a database open when any name of the file is removed, so
+ * this comes before the database is opened.
+ */
+const dropOtherName = async (path: string): Promise<void> => {
+  const { ino, nlink } = await stat(path, { bigint: true });
+  if (nlink === 1n) {
+    return;
+  }
+  const own = basename(path);
+  const names = await readdir(dirname(path));
+  await Promise.all(
+    names
+      .filter((name) => name.startsWith(own) && MADE_UNDER.test(name.slice(own.length)))
+      .map(async (name) => {
+        const other = join(dirname(path), name);
+        try {
+          const found = await stat(other, { bigint: true });
+          if (found.ino === ino) {
+            await rm(other, { force: true });
+          }
+        } catch (error) {
+          if (storageCode(error) !== 'ENOENT') {
+            throw error;
+          }
+        }
+      }),
+  );
+};
 
 /**
  * Opens the board's database, creating it on first use. A database that is left behind is never
@@ -213,18 +360,17 @@ export const openStore = async (board: OpenableBoard): Promise<Database> => {
   let database: Database | undefined;
   try {
     await mkdir(dirname(board.database), { recursive: true });
-    database = new Database(board.database, {
-      create: !isLeftBehind,
-      readwrite: true,
-      strict: true,
-    });
+    await requireBoardContent(board);
+    const isNew = !isLeftBehind && !(await exists(board.database));
+    const create = isNew && !(await publishNew(board.database));
+    if (!create) {
+      await dropOtherName(board.database);
+    }
+    database = new Database(board.database, { create, readwrite: true, strict: true });
     if (isLeftBehind) {
       leftBehind.set(database, { canMove, home: board.databaseHome });
     }
-    database.run(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
-    await useWriteAheadLog(database);
-    database.run('PRAGMA foreign_keys = ON');
-    migrate(database);
+    await prepare(database);
     return database;
   } catch (error) {
     database?.close();
@@ -309,6 +455,7 @@ export const inspectDatabase = async <Result>(
 ): Promise<Result | undefined> => {
   const path = board.database;
   const canMove = path !== board.databaseHome && board.checkoutFault?.kind !== 'unlinked';
+  await requireBoardContent(board);
   if (!(await exists(path))) {
     await requireCreatable(path);
     return undefined;
@@ -316,6 +463,7 @@ export const inspectDatabase = async <Result>(
   let database: Database | undefined;
   try {
     await requireWritable(path);
+    await dropOtherName(path);
     database = new Database(path, { create: false, readwrite: true, strict: true });
     database.run(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
     database.run('PRAGMA foreign_keys = ON');
@@ -334,13 +482,6 @@ export const inspectDatabase = async <Result>(
     }
     database?.close();
   }
-};
-
-/** Removes a database file with the files SQLite keeps beside it. */
-const removeDatabase = async (path: string): Promise<void> => {
-  await Promise.all(
-    ['', '-journal', '-wal', '-shm'].map((suffix) => rm(`${path}${suffix}`, { force: true })),
-  );
 };
 
 /**
@@ -383,6 +524,9 @@ export const relocateDatabase = async ({
   database: from,
   databaseHome: to,
 }: Board): Promise<Relocation> => {
+  await requireContent(from);
+  // A copy put beside an old log would take in what the log holds.
+  await requireContent(to);
   let database: Database | undefined;
   let copied = false;
   try {
@@ -464,6 +608,8 @@ export const offerRelocation = async (
   context: BoardContext,
 ): Promise<Relocation | 'left'> => {
   const { interactive, out } = context;
+  // An empty database is not one to ask about.
+  await requireContent(board.database);
   if (interactive) {
     const from = shownPath(board.database, context);
     const folder = shownPath(dirname(board.databaseHome), context);
@@ -487,6 +633,8 @@ const settleDatabase = async (board: FoundBoard, context: BoardContext): Promise
   if (board.database === board.databaseHome || (await exists(join(board.directory, KEEP_MARKER)))) {
     return board;
   }
+  // Before anything is said about relocating it.
+  await requireBoardContent(board);
   if (board.checkoutFault?.kind === 'unlinked') {
     // Relocated, it would be out of reach of the checkout it was recorded in.
     const reason = await linkCheckout(board, board.checkoutFault.setting);
