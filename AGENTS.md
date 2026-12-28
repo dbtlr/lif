@@ -18,7 +18,7 @@ lif is a [Loom](https://github.com/dbtlr/loomcli) application. Load the `loom-ty
 
 - This repository governs where it differs from the skill. The three documents above come first, and each command is a module directly in `src/`, not in `src/commands/`.
 - lif keeps no change fragments or changelog, so leave the `loom-changelog` skill aside until `.changes/` exists.
-- Loom writes both skills in `.agents/skills/`, and `.claude/skills/` links to them. After you update `@loomcli/loom`, run `bun run skills:loom` and commit what it changes. It refreshes only files that nobody edited, so put lif's own rules here.
+- Loom writes both skills in `.agents/skills/`, and `.claude/skills/` links to them. Loom writes `install.sh` too. After you update `@loomcli/loom`, run `bun run refresh:loom` and commit what it changes. It refreshes only files that nobody edited, so leave `install.sh` as it is and put lif's own rules here.
 
 ## Running lif while you develop it
 

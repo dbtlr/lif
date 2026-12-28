@@ -1,7 +1,8 @@
 # lif command reference
 
 Run `lif --help` to list commands or `lif move --help` for one command’s
-options. To follow a complete example, [start your first project](../getting-started.md).
+options. `lif --version` prints which version you have. To follow a complete
+example, [start your first project](../getting-started.md).
 
 ## init
 
@@ -74,6 +75,9 @@ what `install` added. All three take `--agent claude` or `--agent codex`, and
 
 Codex runs a new or changed hook only after you approve it once: start `codex`
 and open `/hooks`. lif cannot tell whether you have.
+
+Before you delete lif from your machine, run `lif hooks uninstall`. The hook
+would otherwise keep looking for it.
 
 ## add and edit
 
@@ -412,6 +416,30 @@ is damaged.
 `--format json` prints `problems` and `advice`. Each finding has a `code`, a
 `message` that says what is wrong, and a `fix`.
 
+## self-update
+
+```sh
+lif self-update --check
+lif self-update
+lif self-update 1.4.0
+```
+
+Replaces lif with the newest release, or with the version you name, newer or
+older. It checks the download against the release’s checksums first. `--check`
+says what an update would do and changes nothing. `--channel next` follows
+releases published as `next` in place of the stable ones.
+
+It replaces only a binary that `install.sh` put there and that has not changed
+since. A copy you built from source is left alone, and lif says so. The
+[session-start hook](#hooks) keeps working.
+
+Going back to an older version can lock you out of a board. A newer lif may
+upgrade the board's database when you use it, and an older lif refuses a
+database it does not know.
+
+This is the one command that uses the network. lif never looks for updates by
+itself.
+
 ## JSON and standard input
 
 Add `--format json` to any task command but [`guide`](#guide), which prints
@@ -436,6 +464,9 @@ null for the project, and the `direction`, or null. `next` returns the whole
 `tree` returns `groups`, nested in the same form, and the `tasks` in no
 group. Each task in a group or in `tree` also has `waitsOn`, which is empty
 when it waits on nothing or is finished.
+
+With `--format json`, `--fields id,state` keeps only the top-level fields you
+name.
 
 Use `-` to read UTF-8 text from a pipe with `add --body`, `edit --body`,
 `move --note`, or in place of the text for `note` and `direction`.

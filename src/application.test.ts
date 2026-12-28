@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { assertAssembles, mockProcess } from '@loomcli/testing';
 
+import Package from '../package.json';
 import { lif } from './application';
 
 describe('lif', () => {
@@ -38,10 +39,29 @@ describe('lif', () => {
       'direction',
       'guide',
       'doctor',
+      'self-update',
     ]) {
       expect(bare.stdout.text).toContain(name);
     }
 
     expect(bare.exitCode).toBe(0);
+  });
+
+  test('prints the version of the package', async () => {
+    const asked = mockProcess({ argv: ['--version'] });
+
+    await lif.run({ process: asked });
+
+    expect(asked.stdout.text).toBe(`lif v${Package.version}\n`);
+    expect(asked.exitCode).toBe(0);
+  });
+
+  test('refuses to update a copy that is not a release', async () => {
+    const asked = mockProcess({ argv: ['self-update'], release: { build: 'distributed' } });
+
+    await lif.run({ process: asked });
+
+    expect(asked.stderr.text).toContain('was not built as a release binary');
+    expect(asked.exitCode).toBe(1);
   });
 });

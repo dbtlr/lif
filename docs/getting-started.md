@@ -1,9 +1,23 @@
 # Start your first project
 
-Build lif, give a coding agent a task, and check what happened after it
+Install lif, give a coding agent a task, and check what happened after it
 finishes. You can run both sides of this example in one terminal.
 
-## Build lif
+## Install lif
+
+**lif has no release yet, so this command does not work today.** Until the
+first one, [build lif from source](#build-lif-from-source).
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/dbtlr/lif/main/install.sh | sh
+```
+
+You need Git, and macOS or Linux on arm64 or x64. The script checks the
+download against the release’s checksums and puts lif in `~/.local/bin`. If
+that folder is not on your PATH, it prints the line that adds it. To update
+later, run [`lif self-update`](reference/commands.md#self-update).
+
+### Build lif from source
 
 Use Git, Bun 1.5.0, and [a supported Node.js version](contributing.md#requirements)
 in a Bash or Zsh terminal. Start with a fresh checkout of lif.
@@ -12,16 +26,15 @@ in a Bash or Zsh terminal. Start with a fresh checkout of lif.
 git clone https://github.com/dbtlr/lif.git
 cd lif
 bun install --frozen-lockfile
-bun run build
-ln -s main.js dist/lif
+bun run compile
 export PATH="$PWD/dist:$PATH"
-lif --help
+lif --version
 ```
 
 If you already have a checkout, start at `bun install` in its root. Installing
-also sets up the [commit hook](contributing.md#checks). Create the `dist/lif`
-link once. The PATH change makes the build available in this terminal.
-Check that `command -v lif` points to this checkout’s `dist/lif`.
+also sets up the [commit hook](contributing.md#checks). `dist/lif` is one
+binary that runs without Bun or Node.js. The PATH change makes it available in
+this terminal. Check that `command -v lif` points to this checkout’s `dist/lif`.
 
 ## Start a board
 
@@ -44,8 +57,9 @@ lif init --prefix app
 If you have Claude Code or Codex, `lif init` may ask `Teach new agent sessions
 this project's rules?` Yes adds a [hook](reference/commands.md#hooks) to your
 own agent settings, which covers every project on your machine that has a
-board. This one is for practice, and the hook would run your build from this
-checkout, so No is a fine answer. You can run `lif hooks install` later.
+board. This one is for practice, so No is a fine answer. If you built lif from
+source, the hook would run the binary in that checkout. You can run
+`lif hooks install` later.
 
 ```sh
 lif add "Make reset links single-use"

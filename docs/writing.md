@@ -7,7 +7,7 @@ example. Give each detail one home and link to it where it matters.
 | Page | Reader’s question | Example in lif |
 | --- | --- | --- |
 | [README](../README.md) | What can I do with this tool? | An agent tries to skip review and learns which moves are allowed. |
-| [First project](getting-started.md) | How do I get a working result? | Build lif, start a board, finish one task, and check its log. |
+| [First project](getting-started.md) | How do I get a working result? | Install lif, start a board, finish one task, and check its log. |
 | [Guide](guides/lifecycle.md) | How do I adapt it? | Change one rule and retry the refused move. |
 | [Troubleshooting](guides/storage.md) | What should I check when it fails? | Find the database before changing sandbox permissions. |
 | [Reference](reference/commands.md) | What inputs and results can I rely on? | Look up how filters combine or how to pipe in a note. |

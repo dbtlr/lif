@@ -4,6 +4,10 @@
   "private": true,
   "description": "A local task board that enforces project rules for coding agents.",
   "author": "hi@dbtlr.com",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dbtlr/lif.git"
+  },
   "bin": {
     "lif": "dist/main.js"
   },
@@ -11,8 +15,9 @@
   "scripts": {
     "build": "loom build --target bun",
     "check": "vp check",
+    "compile": "loom build",
     "prepare": "vp config --no-agent",
-    "skills:loom": "loom init --only skill --no-input",
+    "refresh:loom": "loom init --only skill --only install --no-input",
     "test": "bun test"
   },
   "dependencies": {

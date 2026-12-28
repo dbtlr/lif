@@ -10,10 +10,22 @@ on your machine, out of version control.
 
 [First project](docs/getting-started.md) · [Documentation](docs/README.md) · [Commands](docs/reference/commands.md)
 
+## Install
+
+**lif has no release yet, so this command does not work today.** Until the
+first one, [build lif from source](docs/getting-started.md#build-lif-from-source).
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/dbtlr/lif/main/install.sh | sh
+```
+
+It puts one binary in `~/.local/bin`, for macOS and Linux. After that,
+`lif self-update` installs the newest release.
+
 ## What happens if an agent skips review?
 
-[Build lif](docs/getting-started.md#build-lif) and try this in a fresh project
-outside the lif checkout. Start a board, add a task, and move it into `doing`.
+Try this in a fresh project outside the lif checkout. Start a board, add a
+task, and move it into `doing`.
 
 ```sh
 lif init --prefix app
@@ -47,3 +59,10 @@ each move and the agent’s note.
 
 If your project allows a direct move from `doing` to `done`,
 [change that rule in the board’s config](docs/guides/lifecycle.md).
+
+## How does an agent learn the rules?
+
+`lif hooks install` adds one [hook](docs/reference/commands.md#hooks) to Claude
+Code and Codex. When a session starts in a project with a board, the hook gives
+the agent [`lif guide`](docs/reference/commands.md#guide), which lif writes
+from that project’s config. In every other project it is silent.
