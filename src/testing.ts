@@ -68,9 +68,9 @@ export const removeTemporaryDirectories = async (): Promise<void> => {
   );
 };
 
-/** A new temporary directory by its real path, removed when the test ends. */
-export const temporaryDirectory = async (): Promise<string> => {
-  const prefix = join(host.tmpdir, 'lif-');
+/** A new temporary directory in `parent` by its real path, removed when the test ends. */
+export const temporaryDirectory = async (parent: string = host.tmpdir): Promise<string> => {
+  const prefix = join(parent, 'lif-');
   const made = await mkdtemp(prefix);
   const directory = await realpath(made);
   temporary.push(directory);

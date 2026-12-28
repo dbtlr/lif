@@ -6,7 +6,10 @@ This includes `list`, `show`, and `tags`, whether you use the build or
 `bun src/main.ts`. They can change the real board or upgrade its database
 so an older lif can no longer open it.
 
-For manual checks, use an [independent temporary repository](getting-started.md#start-a-board).
+For manual checks, use an [independent temporary repository](getting-started.md#start-a-board),
+and run lif through [`scripts/sandboxed.sh`](../scripts/sandboxed.sh) on macOS.
+It lets lif write only in the temp directories, so `lif init` and `lif hooks`
+cannot change your own Claude Code and Codex settings.
 For tests, use the [test helpers](../src/testing.ts).
 
 ## Requirements
