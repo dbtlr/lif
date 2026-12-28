@@ -1,24 +1,32 @@
 /** One board per clone in the git layouts where git does not tell every worktree the same thing. */
 import { Database } from 'bun:sqlite';
 import { describe, expect, test } from 'bun:test';
-import { chmod, mkdir, readdir, readFile, rename, symlink, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  cp,
+  mkdir,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import {
+  age,
   boardLeftBehind,
   repositoryWithWorktree,
   runGit,
   runLif,
   runPrinted,
+  secondDatabase,
   separateGitDirectory,
   snapshot,
   temporaryDirectory,
+  titles,
 } from './testing';
-
-const titles = async (cwd: string): Promise<string[]> => {
-  const mock = await runLif(cwd, ['list', '--format', 'json']);
-  return JSON.parse(mock.stdout.text).map((task: { title: string }) => task.title);
-};
 
 /** A repository whose `core.worktree` names a folder that git does not see it from. */
 const unlinkedCheckout = async () => {
@@ -339,4 +347,197 @@ test('lif init says that a left-behind database is damaged', async () => {
   expect(init.exitCode).toBe(1);
   expect(init.stderr.text).toContain(`${from} is damaged`);
   expect(init.stderr.text).toContain('Then restore the database from a copy');
+});
+
+/** The start of the printed command that keeps the database in the board directory. */
+const keepBeside = ({ home }: { home: string }) => `mv ${dirname(home)} `;
+
+/** The start of the printed command that keeps the database under the shared git directory. */
+const keepHome = () => 'mkdir ';
+
+describe('a second database that a linked worktree started', () => {
+  const inCheckout = ['In the checkout'];
+  const inWorktree = ['In the worktree'];
+
+  test.each([
+    [['list']],
+    [['add', 'Third']],
+    [['next']],
+    [['guide']],
+    [['direction', 'Ship it']],
+    [['init']],
+  ])('stops lif %p in the checkout, which names both and changes nothing', async (argv) => {
+    const { beside, home, primary } = await secondDatabase();
+    const root = dirname(primary);
+    const before = await snapshot(root);
+
+    const mock = await runLif(primary, argv);
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stdout.text).toBe('');
+    expect(mock.stderr.text).toContain(`${beside} holds 1 task.`);
+    expect(mock.stderr.text).toContain(`${home} holds 1 task.`);
+    expect(mock.stderr.text).toContain('Nothing was changed.');
+    expect(await snapshot(root)).toEqual(before);
+  });
+
+  test('stops lif when it was only created, by a read', async () => {
+    const { beside, home, linked, primary } = await secondDatabase();
+    await rm(dirname(home), { recursive: true });
+    await runLif(linked, ['list']);
+    await age(home);
+
+    const mock = await runLif(primary, ['list']);
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stderr.text).toContain(`${beside} holds 1 task.`);
+    expect(mock.stderr.text).toContain(`${home} holds no tasks.`);
+  });
+
+  test.each([
+    { expected: inCheckout, from: 'primary', keep: keepBeside },
+    { expected: inWorktree, from: 'primary', keep: keepHome },
+    { expected: inCheckout, from: 'linked', keep: keepBeside },
+    { expected: inWorktree, from: 'linked', keep: keepHome },
+  ] as const)(
+    'becomes one board with $expected as $keep.name is followed in $from',
+    async ({ expected, from, keep }) => {
+      const paths = await secondDatabase();
+      const { linked, primary } = paths;
+      const first = await runLif(primary, ['list']);
+      await runPrinted(primary, first.stderr.text, 'git config');
+
+      const second = await runLif(paths[from], ['list']);
+      const message = from === 'primary' ? first.stderr.text : second.stderr.text;
+
+      expect(second.exitCode).toBe(1);
+      expect(second.stderr.text).not.toContain('git config');
+
+      await runPrinted(paths[from], message, keep(paths));
+
+      expect(await titles(primary)).toEqual([...expected]);
+      expect(await titles(linked)).toEqual([...expected]);
+      expect((await runLif(primary, ['init'])).exitCode).toBe(0);
+
+      await runLif(linked, ['add', 'After']);
+
+      expect(await titles(primary)).toEqual([...expected, 'After']);
+      expect(await titles(linked)).toEqual([...expected, 'After']);
+    },
+  );
+
+  test.each([
+    { expected: inCheckout, keep: keepBeside },
+    { expected: inWorktree, keep: keepHome },
+  ])(
+    'comes with its config by $keep.name, when the checkout has none',
+    async ({ expected, keep }) => {
+      const paths = await secondDatabase();
+      const { linked, primary } = paths;
+      await rm(join(primary, '.lif', 'config.yaml'));
+
+      const { stderr } = await runLif(primary, ['init']);
+      await runPrinted(primary, stderr.text, 'git config');
+      await runPrinted(primary, stderr.text, keep(paths));
+      await runPrinted(primary, stderr.text, `mv ${dirname(paths.gitDirectory)}/.lif/config.yaml`);
+
+      expect(await titles(primary)).toEqual([...expected]);
+      expect(await titles(linked)).toEqual([...expected]);
+      expect((await runLif(linked, ['show', 'two-1'])).exitCode).toBe(0);
+    },
+  );
+
+  test('is set aside beside one that was set aside before', async () => {
+    const { gitDirectory, linked, primary } = await secondDatabase();
+    await mkdir(join(gitDirectory, 'lif-unused'));
+
+    const { stderr } = await runLif(primary, ['list']);
+    await runPrinted(primary, stderr.text, 'git config');
+    await runPrinted(primary, stderr.text, 'mkdir ');
+
+    expect(await titles(linked)).toEqual(inWorktree);
+    expect(await readdir(join(gitDirectory, 'lif-unused'))).toEqual([]);
+    expect(await readdir(join(gitDirectory, 'lif-unused-2'))).toContain('lif.db');
+  });
+
+  test('is no second one when the board directory is a link to the first', async () => {
+    const { home, linked, primary } = await secondDatabase();
+    await rm(join(primary, '.lif'), { recursive: true });
+    await symlink(dirname(home), join(primary, '.lif'));
+    await writeFile(join(primary, '.lif', 'config.yaml'), await oldConfig());
+
+    expect(await titles(primary)).toEqual(inWorktree);
+    expect(await titles(linked)).toEqual(inWorktree);
+  });
+});
+
+describe('two databases after a relocation that was cut short', () => {
+  test.each([{ start: 'mv ' }, { start: 'mkdir ' }])(
+    'hold the same tasks, and one is left after $start',
+    async ({ start }) => {
+      const { from, marker, root, to } = await boardLeftBehind();
+      await writeFile(marker, '');
+      await cp(join(root, '.lif'), dirname(to), { recursive: true });
+      await age(to);
+
+      const { exitCode, stderr } = await runLif(root, ['list']);
+
+      expect(exitCode).toBe(1);
+      expect(stderr.text).toContain(`the one at ${to} is the copy, and any later work is in it`);
+      expect(stderr.text).not.toContain('git config');
+
+      await runPrinted(root, stderr.text, start);
+
+      expect(await titles(root)).toEqual(['Made outside git']);
+      expect(await Bun.file(start === 'mv ' ? to : from).exists()).toBe(false);
+      expect((await runLif(root, ['init'])).exitCode).toBe(0);
+      expect(await titles(root)).toEqual(['Made outside git']);
+    },
+  );
+});
+
+/** Tasks recorded from both sides, which lif in the checkout cannot tell. */
+const both = async () => {
+  const { checkout, linked, primary } = await unlinkedCheckout();
+  await runLif(checkout, ['init', '--prefix', 'one']);
+  const home = join(primary, '.git', 'lif', 'lif.db');
+  await runLif(checkout, ['add', 'From the checkout']);
+  await cp(join(checkout, '.lif'), dirname(home), { recursive: true });
+  const database = new Database(home);
+  database.run("UPDATE task SET title = 'From the worktree'");
+  database.close();
+  await age(home);
+  return { checkout, home, linked };
+};
+
+describe('two databases of a checkout that git does not see its repository from', () => {
+  test.each([
+    { expected: ['From the checkout'], start: 'mv ' },
+    { expected: ['From the worktree'], start: 'mkdir ' },
+  ])('become one with $expected after $start', async ({ expected, start }) => {
+    const { checkout, linked } = await both();
+
+    const { exitCode, stderr } = await runLif(linked, ['list']);
+
+    expect(exitCode).toBe(1);
+
+    await runPrinted(linked, stderr.text, 'printf');
+    await runPrinted(linked, stderr.text, start);
+
+    expect(await titles(linked)).toEqual([...expected]);
+    expect(await titles(checkout)).toEqual([...expected]);
+  });
+
+  test('are not to be moved while the checkout can be the wrong folder', async () => {
+    const { checkout, home, linked } = await both();
+    await runGit(checkout, 'init', '-q');
+
+    const { exitCode, stderr } = await runLif(linked, ['list']);
+
+    expect(exitCode).toBe(1);
+    expect(stderr.text).toContain(`${home} holds 1 task.`);
+    expect(stderr.text).toContain('Correct the one that is wrong');
+    expect(stderr.text).not.toContain('`mv ');
+    expect(stderr.text).not.toContain('`mkdir ');
+  });
 });

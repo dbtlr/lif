@@ -60,8 +60,8 @@ const isEmptyBoard = async ({ configured, database, directory }: FoundBoard): Pr
  * The guide of the board that was found, or `undefined` when there is none. It uses a database that
  * was left behind where it is, and never asks, warns, or relocates.
  */
-const foundGuide = async (board: FoundBoard): Promise<string | undefined> => {
-  await refuseSplitBoard(board, { creating: false });
+const foundGuide = async (host: BoardHost, board: FoundBoard): Promise<string | undefined> => {
+  await refuseSplitBoard(host, board, { creating: false });
   if (!board.exists || (await isEmptyBoard(board))) {
     return undefined;
   }
@@ -85,7 +85,7 @@ const hookText = async (host: BoardHost): Promise<string | undefined> => {
     return undefined;
   }
   try {
-    return await foundGuide(board);
+    return await foundGuide(host, board);
   } catch (error) {
     if (error instanceof FatalError) {
       return explanation(error);

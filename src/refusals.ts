@@ -1,15 +1,20 @@
 /**
- * Where lif stops because going on would give a clone two boards, or hide the tasks of one. Each
+ * Where lif stops because going on would give a clone two boards, or hide what one of them records. Each
  * message says how to go on, with a command where one command does it.
  */
-import { realpath } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { realpath, stat } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 
 import { escapeControlCharacters, FatalError } from '@loomcli/core';
 
-import type { FoundBoard } from './board';
+import type { BoardHost, FoundBoard } from './board';
 import { isDirectory, isFile, isSymbolicLink, isTaken } from './files';
 import { shellWord } from './shell';
+import { countTasks } from './task-count';
+import type { TaskCount } from './task-count';
+
+/** How long both databases of a relocation that is under way can hold its tasks. */
+const RELOCATION_GRACE_MS = 2000;
 
 export class HiddenBoardError extends FatalError {
   static override readonly code: string = 'hidden-board';
@@ -37,6 +42,23 @@ export const commandOr = (paths: readonly string[], command: string, words: stri
 export const sentence = (advice: string): string =>
   advice.charAt(0).toUpperCase() + advice.slice(1);
 
+/** Two databases of one board, where using one can hide what the other holds. */
+export class TwoDatabasesError extends FatalError {
+  static override readonly code: string = 'two-databases';
+  override name = 'TwoDatabasesError';
+  /** The board as it was found, for `lif doctor`, which goes on with its other checks. */
+  readonly board: FoundBoard;
+  readonly problem: string;
+  readonly remedy: string;
+
+  constructor(board: FoundBoard, problem: string, remedy: string) {
+    super(`${problem} Nothing was changed. ${remedy}`);
+    this.board = board;
+    this.problem = problem;
+    this.remedy = remedy;
+  }
+}
+
 /** Says that a board waits for the next run, when the checkout must be put right before it moves. */
 const boardWaiting = ({ configured, hiddenBoard }: FoundBoard): string =>
   configured || hiddenBoard === undefined
@@ -45,40 +67,52 @@ const boardWaiting = ({ configured, hiddenBoard }: FoundBoard): string =>
 
 const checkoutOf = ({ directory }: FoundBoard): string => dirname(directory);
 
-const recordCheckout = (board: FoundBoard, option: string): string => {
-  const checkout = checkoutOf(board);
+const recordAdvice = (checkout: string, option: string): string => {
   const record = `git config${option} core.worktree`;
-  const advice = commandOr(
+  return commandOr(
     [checkout],
     `${record} ${shellWord(checkout)}`,
-    `in the top folder of that checkout, run \`${record} "$(pwd)"\``,
+    `in the top folder of the primary checkout, run \`${record} "$(pwd)"\``,
   );
+};
+
+const recordCheckout = (board: FoundBoard, option: string): string => {
+  const checkout = checkoutOf(board);
+  const advice = recordAdvice(checkout, option);
   return `lif stopped, because git does not record that ${checkout} is the primary checkout, so linked worktrees would not find a board here. Nothing was changed. ${sentence(advice)}, then run the command again.${boardWaiting(board)}`;
+};
+
+const linkOf = (board: FoundBoard): string => join(checkoutOf(board), '.git');
+
+const gitDirectoryOf = ({ databaseHome }: FoundBoard): string => dirname(dirname(databaseHome));
+
+/** What makes git find the repository from inside a checkout that has no `.git`. */
+const linkAdvice = (board: FoundBoard): string => {
+  const gitDirectory = gitDirectoryOf(board);
+  const link = linkOf(board);
+  return commandOr(
+    [link, gitDirectory],
+    `printf 'gitdir: %s\\n' ${shellWord(gitDirectory)} > ${shellWord(link)}`,
+    `put a file named .git in that checkout that holds the line "gitdir: " and then the path of the repository`,
+  );
 };
 
 /** Why git, and so lif, does not find the repository from inside the checkout, and what helps. */
 export const linkCheckout = async (board: FoundBoard, setting: string): Promise<string> => {
   const checkout = checkoutOf(board);
-  const gitDirectory = dirname(dirname(board.databaseHome));
-  const link = join(checkout, '.git');
   const next = `then run the command again.${boardWaiting(board)}`;
   if (!(await isDirectory(checkout))) {
     return escapeControlCharacters(
       `core.worktree in ${setting} names ${checkout} as the primary checkout, and that folder is not there. Correct it, ${next}`,
     );
   }
-  const problem = `git does not find the repository at ${gitDirectory} from inside its primary checkout at ${checkout}, so lif there cannot share a database with the rest of the clone.`;
-  if (await isTaken(link)) {
+  const problem = `git does not find the repository at ${gitDirectoryOf(board)} from inside its primary checkout at ${checkout}, so lif there cannot share a database with the rest of the clone.`;
+  if (await isTaken(linkOf(board))) {
     return escapeControlCharacters(
       `${problem} The .git in that folder leads elsewhere. Either it is out of date, or core.worktree in ${setting} names the wrong folder. Correct the one that is wrong, ${next}`,
     );
   }
-  const advice = commandOr(
-    [checkout, gitDirectory],
-    `printf 'gitdir: %s\\n' ${shellWord(gitDirectory)} > ${shellWord(link)}`,
-    `put a file named .git in that checkout that holds the line "gitdir: " and then the path of the repository`,
-  );
-  return escapeControlCharacters(`${problem} ${sentence(advice)}, ${next}`);
+  return escapeControlCharacters(`${problem} ${sentence(linkAdvice(board))}, ${next}`);
 };
 
 const unlinkedCheckout = async (
@@ -141,14 +175,141 @@ const moveBoard = async (
   return `${start} ${move}, and run the command again.${another}`;
 };
 
+/** A name beside `folder` for what is set aside, which nothing has yet. */
+const unusedName = async (folder: string, attempt = 1): Promise<string> => {
+  const name = `${folder}-unused${attempt === 1 ? '' : `-${attempt}`}`;
+  return (await isTaken(name)) ? unusedName(folder, attempt + 1) : name;
+};
+
+/** How to keep either of two databases, once git leads every worktree to both. */
+const chooseDatabase = async (
+  { configured, databaseHome, directory }: FoundBoard,
+  { database, otherConfig }: NonNullable<FoundBoard['passedOver']>,
+): Promise<string> => {
+  const folder = dirname(databaseHome);
+  const aside = await unusedName(folder);
+  const keepBeside = commandOr(
+    [folder],
+    `mv ${shellWord(folder)} ${shellWord(aside)}`,
+    `rename the folder ${folder}`,
+  );
+  // Under the git directory, where git never sees it, whatever the board's ignore file says.
+  const keepHome = commandOr(
+    [database, aside],
+    `mkdir ${shellWord(aside)} && mv ${shellWord(database)}* ${shellWord(aside)}/`,
+    `move ${database}, and the files beside it whose names start with ${basename(database)}, to another folder`,
+  );
+  const choices = `keep one and set the other aside. To keep the one at ${database}, ${keepBeside}. To keep the one at ${databaseHome}, ${keepHome}.`;
+  if (otherConfig === undefined) {
+    return choices;
+  }
+  if (configured) {
+    return `${choices} Either way, lif uses the config in ${directory} and not the one at ${otherConfig}, so copy over what you need from that one.`;
+  }
+  const bring = commandOr(
+    [otherConfig, directory],
+    `mv ${shellWord(otherConfig)} ${shellWord(directory)}/`,
+    `move ${otherConfig} to ${directory}`,
+  );
+  return `${choices} Either way, bring the board's config to the primary checkout: ${bring}.`;
+};
+
+/** How to end with one database that every worktree finds. */
+const oneDatabase = async (
+  board: FoundBoard,
+  passedOver: NonNullable<FoundBoard['passedOver']>,
+): Promise<string> => {
+  const { checkoutFault } = board;
+  if (checkoutFault?.kind === 'unlinked' && (await isTaken(linkOf(board)))) {
+    // Which folder is the checkout is open, and so is which databases there are.
+    const reason = await linkCheckout(board, checkoutFault.setting);
+    return `${sentence(reason)} If there are still two, that run says how to keep either.`;
+  }
+  const choices = await chooseDatabase(board, passedOver);
+  const again = 'Then run the command again.';
+  if (checkoutFault === undefined) {
+    return `${sentence(choices)} ${again}`;
+  }
+  const first =
+    checkoutFault.kind === 'unlinked'
+      ? `${linkAdvice(board)}, so that git finds the repository from the primary checkout`
+      : `${recordAdvice(checkoutOf(board), checkoutFault.option)}, so that linked worktrees find the board here`;
+  return `First ${first}. Then ${choices} ${again}`;
+};
+
+/** When the file was last written, or 0 when it is gone. */
+const writtenAt = async (path: string): Promise<number> => {
+  try {
+    const { mtimeMs } = await stat(path);
+    return mtimeMs;
+  } catch {
+    return 0;
+  }
+};
+
+const holding = (path: string, count: TaskCount): string => {
+  if ('unknown' in count) {
+    return `lif cannot tell whether the one at ${path} holds anything, because ${count.unknown}.`;
+  }
+  if (count.isEmptyFile) {
+    return `The one at ${path} is damaged (it is empty).`;
+  }
+  const { isKept, tasks } = count;
+  const others = tasks === 0 && isKept ? ', but it holds groups or a direction' : '';
+  return `The one at ${path} holds ${tasks === 0 ? 'no' : tasks} ${tasks === 1 ? 'task' : 'tasks'}${others}.`;
+};
+
+/** Stops when using the board's database would pass over one that holds something, or that may. */
+const refuseTwoDatabases = async (host: BoardHost, board: FoundBoard): Promise<void> => {
+  const { databaseHome, passedOver } = board;
+  if (passedOver === undefined) {
+    return;
+  }
+  // A relocation puts the new database in place a moment before it empties the old one.
+  const started = Date.now();
+  const deadline = Math.min(await writtenAt(databaseHome), started) + RELOCATION_GRACE_MS;
+  let count = await countTasks(host, passedOver.database);
+  while (('unknown' in count || count.isKept) && Date.now() < deadline) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- Each look waits for the one before it.
+    await Bun.sleep(50);
+    // oxlint-disable-next-line eslint/no-await-in-loop -- As above.
+    count = await countTasks(host, passedOver.database);
+  }
+  if (!('unknown' in count) && !count.isKept) {
+    return;
+  }
+  const used = await countTasks(host, databaseHome);
+  // Where git leads to both, a relocation that was killed is the usual cause.
+  const copied =
+    board.checkoutFault === undefined &&
+    passedOver.otherConfig === undefined &&
+    'tasks' in used &&
+    !used.isEmptyFile
+      ? ` If a relocation was cut short, the one at ${databaseHome} is the copy, and any later work is in it.`
+      : '';
+  const problem = `This board has two databases, and lif cannot merge them. ${holding(databaseHome, used)} ${holding(passedOver.database, count)}${copied}`;
+  const tell =
+    'remedy' in count
+      ? `So that lif can tell, ${count.remedy}, then run the command again. Or choose now. `
+      : '';
+  throw new TwoDatabasesError(
+    board,
+    escapeControlCharacters(problem),
+    escapeControlCharacters(`${tell}${await oneDatabase(board, passedOver)}`),
+  );
+};
+
 /**
  * Stops when the board must not be used as it was found, or when `creating` one here would split the
  * clone. A board that has a config stays in use in an unusual checkout, as it was before.
  */
 export const refuseSplitBoard = async (
+  host: BoardHost,
   board: FoundBoard,
   { creating }: { readonly creating: boolean },
 ): Promise<void> => {
+  // First, because the advice on a hidden board can move the board directory out of the way.
+  await refuseTwoDatabases(host, board);
   const { checkoutFault, configured, hiddenBoard } = board;
   if (configured) {
     if (hiddenBoard !== undefined) {

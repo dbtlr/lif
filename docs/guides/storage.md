@@ -113,6 +113,30 @@ does not relocate such a database.
 lif does not notice a log that is left alone in `.lif/`. If you move or delete
 a `lif.db` there, take the files beside it along.
 
+## A board has two databases
+
+A board can end up with one database in `.lif/` and another under the shared
+Git directory. A linked worktree that Git told the wrong checkout can start
+the second one. A relocation that was killed can leave the same tasks in both.
+
+lif uses the database under the shared Git directory. When the one in `.lif/`
+holds a task, a group, or a direction, every task command and `lif init` stop,
+even if the one under the shared Git directory holds nothing. `lif guide --hook` prints the reason in place
+of the guide, and `lif doctor` lists it as a problem. The message names both
+files, and says how many tasks each holds or why lif cannot tell. It gives the
+commands for keeping either one, unless you must first correct which folder is
+the checkout. lif cannot merge the two, and it does not choose for you.
+
+Close every other lif command, then run the commands that the message gives.
+They move the other database out of the way with the files beside it, to
+`lif-unused/` in the shared Git directory. Nothing is deleted, so you can go
+back. If `lif-unused/` is there already, the message gives another name.
+
+lif also stops when it cannot tell what the database in `.lif/` holds. The
+file can be damaged, written by a newer lif, or closed to a
+sandboxed agent. When the database has a log, lif reads both through a copy in
+the temporary folder, so it must be able to write there.
+
 ## Separate Git directories
 
 If you used `--separate-git-dir`, Git does not record where the primary
@@ -157,6 +181,11 @@ and gives the command that brings that one over. If it has its own config,
 lif uses it. You can then delete `storage/.lif/`, unless it holds a `lif.db`.
 That file can hold tasks that are nowhere else.
 
+If the primary checkout has a database in its `.lif/` too, a command in it
+stops, because [the board has two databases](#a-board-has-two-databases). The
+message then starts with the command that records the checkout, and says what
+to do about the second config.
+
 ## Git does not find the repository from the checkout
 
 `core.worktree` can name a folder that has no `.git` entry, such as a home
@@ -174,8 +203,7 @@ with it, so what lif does there depends on what is already recorded.
 - **A database in the checkout's `.lif/`:** commands run from elsewhere use it
   and print a warning. `lif init` does not relocate it.
 - **A database under the shared Git directory:** commands run from elsewhere
-  use it without a warning. lif run in the checkout does not see it, and
-  starts another.
+  use it. lif run in the checkout does not see it, and starts another.
 
 `lif guide --hook` is the exception. For a board without a database, it
 prints the reason in place of the guide and exits 0. With one in `.lif/`, it
@@ -183,10 +211,12 @@ uses it without a warning.
 
 A `.git` file makes that folder a checkout for every Git command run in it.
 
-In the last case, tasks can be in both places. Once Git finds the repository,
-lif uses the shared database. Before you add the `.git` file, run
-`lif list --all` in the checkout and note the tasks that you want to add
-again. To add the file yourself, run this command in the checkout, with the
+In the last case, tasks can be in both places. Once the checkout's `.lif/`
+has a database that holds something, commands run from elsewhere stop, because
+[the board has two databases](#a-board-has-two-databases). The message gives
+the command that adds the `.git` file, and then the commands for keeping
+either database. In the checkout itself nothing stops until the `.git` file is
+there. To add the file yourself, run this command in the checkout, with the
 path of the shared Git directory.
 
 ```sh

@@ -13,16 +13,28 @@ import {
 } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
+import { Application } from '@loomcli/core';
+
 import type { Board } from './board';
 import { MIGRATIONS } from './migrations';
-import { DatabaseError, openStore, relocateDatabase, write } from './store';
 import {
+  copyTo,
+  DatabaseError,
+  offerRelocation,
+  openStore,
+  relocateDatabase,
+  write,
+} from './store';
+import {
+  age,
   boardLeftBehind,
   boardWithWorktree,
+  mockIn,
   onTerminal,
   runLif,
   snapshot,
   temporaryDirectory,
+  titles,
 } from './testing';
 
 const boardIn = async (): Promise<Board> => {
@@ -500,11 +512,6 @@ describe('a new database', () => {
   }, 30_000);
 });
 
-const titles = async (cwd: string): Promise<string[]> => {
-  const mock = await runLif(cwd, ['list', '--format', 'json']);
-  return JSON.parse(mock.stdout.text).map((task: { title: string }) => task.title);
-};
-
 /** The `Board` of a left-behind database, as the resolver answers it. */
 const leftBehind = ({ from, root, to }: { from: string; root: string; to: string }): Board => ({
   database: from,
@@ -548,8 +555,12 @@ describe('a database left behind, off a terminal', () => {
     expect(mock.stderr.text).not.toContain('Something went wrong');
   });
 
-  test('is not used when a database is also where it belongs', async () => {
-    const { root, to } = await boardLeftBehind();
+  test('without tasks is passed over when a database is also where it belongs', async () => {
+    const { from, root, to } = await boardLeftBehind();
+    const emptied = new Database(from);
+    emptied.run('DELETE FROM log');
+    emptied.run('DELETE FROM task');
+    emptied.close();
     await mkdir(dirname(to));
     const started = new Database(to, { create: true });
     started.run('PRAGMA journal_mode = WAL');
@@ -734,4 +745,269 @@ describe('relocating a database', () => {
       expect(await titles(paths.root)).toEqual(['Made outside git']);
     },
   );
+});
+
+/** A left-behind database with one task, and another where it belongs that has no tasks. */
+const bothDatabases = async () => {
+  const paths = await boardLeftBehind();
+  await mkdir(dirname(paths.to));
+  const started = new Database(paths.to, { create: true });
+  started.run('PRAGMA journal_mode = WAL');
+  started.close();
+  await age(paths.to);
+  return paths;
+};
+
+/** Leaves `file` whole, with its log merged into it and no other file beside it. */
+const settled = (file: string): Uint8Array => {
+  const database = new Database(file);
+  const bytes = database.serialize();
+  database.close();
+  return bytes;
+};
+
+/** Puts `bytes` in place of the database at `file` and the files beside it. */
+const replaceDatabase = async (file: string, bytes: Uint8Array | string) => {
+  await Promise.all(['', '-wal', '-shm'].map((part) => rm(`${file}${part}`, { force: true })));
+  await writeFile(file, bytes);
+};
+
+describe('a second database, in the board directory', () => {
+  test('is read without a change beside it, also in a folder that cannot be written', async () => {
+    const { from, root } = await bothDatabases();
+    // The task is in the log alone, as a killed command leaves it.
+    const killed = Bun.spawn(
+      [
+        process.execPath,
+        '-e',
+        `const { Database } = require('bun:sqlite');
+         const database = new Database(${JSON.stringify(from)});
+         database.run('DELETE FROM log');
+         database.run('DELETE FROM task');
+         database.run('PRAGMA wal_checkpoint(TRUNCATE)');
+         database.run("INSERT INTO task (title, state, position, created_at) VALUES ('Logged', 'todo', 1, '')");
+         process.kill(process.pid, 'SIGKILL');`,
+      ],
+      { stderr: 'inherit' },
+    );
+    await killed.exited;
+    // SQLite would have to make the index again, which it cannot do here.
+    await rm(`${from}-shm`);
+    const before = await snapshot(root);
+    await chmod(dirname(from), 0o500);
+
+    const mock = await runLif(root, ['list']);
+    await chmod(dirname(from), 0o700);
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stderr.text).toContain(`${from} holds 1 task.`);
+    expect(await snapshot(root)).toEqual(before);
+  });
+
+  test.each([
+    ['a direction', "INSERT INTO project_direction (only, text) VALUES (1, 'Ship it')"],
+    ['a group', "INSERT INTO task_group (name, level) VALUES ('Launch', 'phase')"],
+  ])('that holds only %s stops lif', async (_, record) => {
+    const { from, root, to } = await boardLeftBehind();
+    const database = new Database(from);
+    database.run('DELETE FROM log');
+    database.run('DELETE FROM task');
+    database.run(record);
+    database.close();
+    await mkdir(dirname(to));
+    const used = await openStore({ database: to, databaseHome: to, directory: root, exists: true });
+    used.close();
+    await age(to);
+
+    const mock = await runLif(root, ['list']);
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stderr.text).toContain(
+      `The one at ${from} holds no tasks, but it holds groups or a direction.`,
+    );
+  });
+
+  test('stops lif when it is an empty file beside a log', async () => {
+    const { from, root } = await bothDatabases();
+    await replaceDatabase(from, '');
+    await writeFile(`${from}-wal`, 'the only copy of recent tasks');
+
+    const mock = await runLif(root, ['list']);
+
+    expect(mock.stderr.text).toContain(
+      `${from} holds anything, because it is damaged (it is empty)`,
+    );
+  });
+
+  test('that was retired and could not be deleted is passed over', async () => {
+    const { from, root } = await bothDatabases();
+    const retired = new Database(':memory:');
+    retired.run('CREATE TABLE gone (a)');
+    retired.run('DROP TABLE gone');
+    retired.run('PRAGMA user_version = 2147483647');
+    await replaceDatabase(from, retired.serialize());
+    retired.close();
+
+    expect(await titles(root)).toEqual([]);
+  });
+
+  test.each([
+    ['is no database', async () => 'not a database, '.repeat(100), 'SQLITE_NOTADB'],
+    ['is cut to one byte', async () => 'S', 'it is damaged'],
+    ['is cut inside its header', async () => 'SQLite format 3\0\0', 'it is damaged'],
+    ['has a damaged page', async (file: string) => settled(file).fill(255, 4096), 'it is damaged'],
+    [
+      'was written by a newer lif',
+      async (file: string) => {
+        const database = new Database(file);
+        database.run('PRAGMA user_version = 99');
+        database.close();
+        return settled(file);
+      },
+      'a newer lif wrote it',
+    ],
+  ])('stops lif when it %s', async (_, contentFrom, reason) => {
+    const { from, root } = await bothDatabases();
+    await replaceDatabase(from, await contentFrom(from));
+    const before = await snapshot(root);
+
+    const mock = await runLif(root, ['list']);
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stderr.text).toContain(`cannot tell whether the one at ${from} holds anything`);
+    expect(mock.stderr.text).toContain(reason);
+    expect(await snapshot(root)).toEqual(before);
+  });
+
+  test('stops lif when it cannot be read', async () => {
+    const { from, root } = await bothDatabases();
+    await chmod(from, 0o000);
+
+    const mock = await runLif(root, ['list']);
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stderr.text).toContain(`cannot tell whether the one at ${from} holds anything`);
+    expect(mock.stderr.text).toContain('EACCES');
+    expect(mock.stderr.text).toContain('So that lif can tell, let lif read that file');
+  });
+
+  test('needs no temporary folder when it has no log', async () => {
+    const { from, root } = await bothDatabases();
+    await replaceDatabase(from, settled(from));
+
+    const mock = await runLif(root, ['list'], { env: { TMPDIR: join(root, 'missing') } });
+
+    expect(mock.stderr.text).toContain(`The one at ${from} holds 1 task.`);
+  });
+
+  test('that holds nothing is passed over without a temporary folder', async () => {
+    const { from, root } = await bothDatabases();
+    const database = new Database(from);
+    database.run('DELETE FROM log');
+    database.run('DELETE FROM task');
+    database.close();
+    await replaceDatabase(from, settled(from));
+
+    const mock = await runLif(root, ['list'], { env: { TMPDIR: join(root, 'missing') } });
+
+    expect(mock.stderr.text).toBe('');
+    expect(mock.exitCode).toBe(0);
+  });
+
+  test('stops lif when it has a log and there is no folder for a copy', async () => {
+    const { from, root } = await bothDatabases();
+    await writeFile(`${from}-wal`, 'a log');
+
+    const mock = await runLif(root, ['list'], { env: { TMPDIR: join(root, 'missing') } });
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stderr.text).toContain(`write the folder ${join(root, 'missing')}`);
+  });
+
+  test('that is an empty file without a log is passed over', async () => {
+    const { from, root } = await bothDatabases();
+    await replaceDatabase(from, '');
+
+    expect(await titles(root)).toEqual([]);
+  });
+
+  test('is not reported for a board directory that lif may not open', async () => {
+    const { primary } = await boardWithWorktree();
+    await runLif(primary, ['add', 'Real']);
+    const folder = join(primary, '.lif');
+    await chmod(folder, 0o000);
+
+    const mock = await runLif(primary, ['list']);
+    await chmod(folder, 0o700);
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stderr.text).toContain('it cannot read the config');
+    expect(mock.stderr.text).not.toContain('two databases');
+  });
+
+  test('is waited for while a relocation empties it', async () => {
+    const paths = await boardLeftBehind();
+    await mkdir(dirname(paths.to));
+    await writeFile(paths.to, settled(paths.from));
+
+    const listing = titles(paths.root);
+    await Bun.sleep(300);
+    await Promise.all(
+      ['', '-wal', '-shm'].map((part) => rm(`${paths.from}${part}`, { force: true })),
+    );
+
+    expect(await listing).toEqual(['Made outside git']);
+  });
+
+  test('is not replaced by a relocation that began before it was made', async () => {
+    const paths = await boardLeftBehind();
+    const used = { ...leftBehind(paths), database: paths.to };
+    const other = await openStore(used);
+    write(other, () => {
+      other.run(
+        "INSERT INTO task (title, state, position, created_at) VALUES ('New', 'todo', 1, 'now')",
+      );
+    });
+    other.close();
+    const old = new Database(paths.from);
+
+    expect(await copyTo(old, paths.to)).toBe(false);
+
+    old.close();
+
+    expect(await relocateDatabase(leftBehind(paths))).toBe('already-relocated');
+    expect(await Bun.file(paths.from).exists()).toBe(true);
+
+    const kept = await openStore(used);
+
+    expect(kept.query('SELECT title FROM task').all()).toEqual([{ title: 'New' }]);
+
+    kept.close();
+  });
+
+  test('stops lif, which calls an empty one under the git directory damaged', async () => {
+    const { root, to } = await bothDatabases();
+    await replaceDatabase(to, '');
+    await age(to);
+
+    const mock = await runLif(root, ['list']);
+
+    expect(mock.stderr.text).toContain(`The one at ${to} is damaged (it is empty).`);
+    expect(mock.stderr.text).not.toContain('is the copy');
+  });
+
+  test('stops a relocation that finds it was started meanwhile', async () => {
+    const paths = await bothDatabases();
+    const probe = new Application('probe', { description: 'Relocates the database.' }).action(
+      async (context) => {
+        await offerRelocation(leftBehind(paths), context);
+      },
+    );
+    const mock = mockIn(paths.root);
+
+    await probe.run({ process: mock });
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stderr.text).toContain(`${paths.from} holds 1 task.`);
+  });
 });

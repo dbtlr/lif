@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { escapeControlCharacters, FatalError } from '@loomcli/core';
 import type { Host } from '@loomcli/core';
 
-import { isDirectory, isFile, isSame, isSymbolicLink } from './files';
+import { canBeFile, isDirectory, isFile, isSame, isSymbolicLink } from './files';
 import { findGit } from './git-program';
 import { refuseSplitBoard } from './refusals';
 
@@ -36,7 +36,7 @@ const BOARD_FILES = [
 ];
 
 /** What the resolver reads from a run. */
-export type BoardHost = Pick<Host, 'cwd' | 'env' | 'spawn'>;
+export type BoardHost = Pick<Host, 'cwd' | 'env' | 'spawn' | 'tmpdir'>;
 
 export type Board = {
   /** The board directory, or where it would be. */
@@ -77,6 +77,12 @@ export type FoundBoard = Board & {
    * left out when the primary checkout has a config.
    */
   readonly hiddenBoard?: { readonly directory: string; readonly place: 'below' | 'beside-git' };
+  /**
+   * A database in the board directory that lif does not use, because there is one where it belongs.
+   * It is also named when the system does not let lif tell whether the file is there.
+   * `otherConfig` is the config beside the git directory, which was made with that one.
+   */
+  readonly passedOver?: { readonly database: string; readonly otherConfig?: string };
 };
 
 export class NoBoardError extends FatalError {
@@ -316,6 +322,20 @@ const hiddenBoardIn = async (
   return hiddenBoardIn(dirname(start), top, used);
 };
 
+/** The board directory beside the git directory, when it holds a config and is not `used`. */
+const boardBesideGit = async (gitDirectory: string, used: string): Promise<string | undefined> => {
+  const around = folderAround(gitDirectory);
+  if (around === undefined) {
+    return undefined;
+  }
+  // In an ordinary clone this is the board directory in use. It had no config a moment ago, but
+  // another `lif init` can have written one since.
+  const beside = join(around, BOARD_DIRECTORY);
+  return (await isFile(join(beside, CONFIG_FILE))) && !(await isSame(beside, used))
+    ? beside
+    : undefined;
+};
+
 /** The board that would be passed over by using the one at `used`. See `FoundBoard`. */
 const hiddenBoardFrom = async (
   cwd: string,
@@ -328,16 +348,26 @@ const hiddenBoardFrom = async (
   if (below !== undefined) {
     return { directory: below, place: 'below' };
   }
-  const around = folderAround(gitDirectory);
-  if (configured || around === undefined) {
+  const beside = configured ? undefined : await boardBesideGit(gitDirectory, used);
+  return beside === undefined ? undefined : { directory: beside, place: 'beside-git' };
+};
+
+/** The database at `beside`, in the board directory `used`, when lif uses the one at `home`. */
+const passedOverFrom = async (
+  { gitDirectory }: Repository,
+  used: string,
+  beside: string,
+  home: string,
+): Promise<FoundBoard['passedOver']> => {
+  // A link can make both paths lead to one database.
+  if (!(await canBeFile(beside)) || !(await isFile(home)) || (await isSame(beside, home))) {
     return undefined;
   }
-  // In an ordinary clone this is the board directory in use. It had no config a moment ago, but
-  // another `lif init` can have written one since.
-  const beside = join(around, BOARD_DIRECTORY);
-  return (await isFile(join(beside, CONFIG_FILE))) && !(await isSame(beside, used))
-    ? { directory: beside, place: 'beside-git' }
-    : undefined;
+  const other = await boardBesideGit(gitDirectory, used);
+  return {
+    database: beside,
+    ...(other === undefined ? {} : { otherConfig: join(other, CONFIG_FILE) }),
+  };
 };
 
 /** The one way to find the board. Every command that reads or writes it starts here. */
@@ -349,11 +379,16 @@ export const resolveBoard = async (host: BoardHost): Promise<FoundBoard> => {
   // primary checkout.
   const beside = join(directory, DATABASE_FILE);
   const databaseHome = found ? join(found.gitDirectory, 'lif', DATABASE_FILE) : beside;
-  const leftBehind = found !== undefined && !(await isFile(databaseHome)) && (await isFile(beside));
+  const leftBehind =
+    found !== undefined && !(await isFile(databaseHome)) && (await canBeFile(beside));
   const database = leftBehind ? beside : databaseHome;
   const configured = await isFile(join(directory, CONFIG_FILE));
   const hiddenBoard =
     found === undefined ? undefined : await hiddenBoardFrom(host.cwd, found, directory, configured);
+  const passedOver =
+    found === undefined || leftBehind
+      ? undefined
+      : await passedOverFrom(found, directory, beside, databaseHome);
   return {
     configured,
     database,
@@ -362,6 +397,7 @@ export const resolveBoard = async (host: BoardHost): Promise<FoundBoard> => {
     exists: await isDirectory(directory),
     ...(found?.fault === undefined ? {} : { checkoutFault: found.fault }),
     ...(hiddenBoard === undefined ? {} : { hiddenBoard }),
+    ...(passedOver === undefined ? {} : { passedOver }),
   };
 };
 
@@ -537,7 +573,7 @@ export const hiddenFromGit = async (
 /** The board, for a command that cannot work without one. */
 export const requireBoard = async (host: BoardHost): Promise<FoundBoard> => {
   const board = await resolveBoard(host);
-  await refuseSplitBoard(board, { creating: false });
+  await refuseSplitBoard(host, board, { creating: false });
   if (!board.exists) {
     throw new NoBoardError('No board here. Run `lif init` to create one.');
   }

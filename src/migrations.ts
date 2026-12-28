@@ -54,3 +54,6 @@ export const MIGRATIONS: readonly string[] = [
    ) STRICT, WITHOUT ROWID;
    CREATE INDEX dependency_on_task ON dependency (on_task, task)`,
 ];
+
+/** The `user_version` of a database that was relocated, so that nothing writes it again. */
+export const RELOCATED_VERSION = 2_147_483_647;

@@ -12,9 +12,13 @@ A second lookup would give a worktree its own empty board, and two agents in one
 
 A database in `.lif/` would stop every sandboxed agent in a linked worktree from recording its work.
 
-**A database left in the board directory stays in use.** A board made before its folder was a git repository has its database in `.lif/`. The resolver names that file as the database until it is relocated, and names where it belongs. lif starts no second database while that file is there.
+**A database left in the board directory stays in use.** A board made before its folder was a git repository has its database in `.lif/`. While there is no database under the shared git directory, the resolver names that file as the database, and names where it belongs. Where the resolver finds that file, lif starts no second database.
 
 An empty database under the shared git directory would hide every task the board already holds.
+
+**A database that holds anything recorded is never passed over.** A linked worktree that git told the wrong checkout can start a second database under the shared git directory. When lif would use the database under the shared git directory and the one in `.lif/` holds a task, a group, or a direction, lif stops and names both, even when the one it would use holds nothing. A person chooses. lif does not merge them. When lif cannot read the one in `.lif/` to tell, it does not pass over it without a word. From a place where git does not lead lif to both, lif cannot tell that there are two.
+
+Going on would hide what was recorded without a word, and new tasks would be added to a board that lacks it.
 
 ## The lifecycle
 

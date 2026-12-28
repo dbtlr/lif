@@ -1,0 +1,207 @@
+/**
+ * Asks a database how many tasks it holds and changes nothing on the disk around it. SQLite reads a
+ * database in write-ahead mode only with files that it makes beside it, and told not to make them it
+ * skips the log, which can hold the only copy of a task. So the question goes to a copy: in memory,
+ * or in the temporary folder when there is a log to read with it.
+ */
+import { Database, SQLiteError } from 'bun:sqlite';
+import { chmod, copyFile, mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
+import { basename, join } from 'node:path';
+
+import type { Host } from '@loomcli/core';
+
+import { codeOf } from './files';
+import { MIGRATIONS, RELOCATED_VERSION } from './migrations';
+
+/** What makes a database one that lif never passes over, as a condition in SQL: anything recorded. */
+const IS_KEPT =
+  'EXISTS (SELECT 1 FROM task) OR EXISTS (SELECT 1 FROM task_group) OR EXISTS (SELECT 1 FROM project_direction)';
+
+/** How long to wait for a moment in which no other process changes the files. */
+const CHANGE_TIMEOUT_MS = 2000;
+
+/** The endings of the logs of a database. The index of the log is made again when it is missing. */
+const LOGS = ['-wal', '-journal'];
+
+/** The endings of the files that hold what a database holds. */
+const PARTS = ['', ...LOGS];
+
+export type TaskCount =
+  | {
+      readonly tasks: number;
+      readonly isKept: boolean;
+      /** An empty file, with no log beside it. It holds nothing, and is no whole database. */
+      readonly isEmptyFile?: true;
+    }
+  /** Why lif cannot tell, to follow "because", and what would let it, where something would. */
+  | { readonly unknown: string; readonly remedy?: string };
+
+const NONE: TaskCount = { isKept: false, tasks: 0 };
+
+/** The state of the files of the database at `path`, which differs once one of them was changed. */
+const stateOf = async (path: string): Promise<string> => {
+  const states = await Promise.all(
+    PARTS.map(async (part) => {
+      try {
+        const { ctimeMs, ino, mtimeMs, size } = await stat(`${path}${part}`);
+        return [ino, size, mtimeMs, ctimeMs].join(' ');
+      } catch (error) {
+        if (codeOf(error) === 'ENOENT') {
+          return 'none';
+        }
+        throw error;
+      }
+    }),
+  );
+  return states.join('\n');
+};
+
+/** Copies the files of the database at `path`. Answers `false` when they changed meanwhile. */
+const copyDatabase = async (path: string, to: string): Promise<boolean> => {
+  const before = await stateOf(path);
+  await Promise.all(
+    PARTS.map(async (part) => {
+      try {
+        await copyFile(`${path}${part}`, `${to}${part}`);
+        // A copy has the permissions of its original, which can be read-only.
+        await chmod(`${to}${part}`, 0o600);
+      } catch (error) {
+        if (codeOf(error) !== 'ENOENT') {
+          throw error;
+        }
+      }
+    }),
+  );
+  return (await stateOf(path)) === before;
+};
+
+/** The size of a file, or 0 when it is not there. */
+const sizeOf = async (path: string): Promise<number> => {
+  try {
+    const { size } = await stat(path);
+    return size;
+  } catch (error) {
+    if (codeOf(error) === 'ENOENT') {
+      return 0;
+    }
+    throw error;
+  }
+};
+
+/** The size of the header that every whole database starts with. */
+const HEADER_BYTES = 100;
+
+/**
+ * Opens a copy in memory, or answers `undefined` when the file is too short to be a database. The
+ * file must have no log, which this cannot read.
+ */
+const openInMemory = async (path: string): Promise<Database | undefined> => {
+  const bytes = await readFile(path);
+  if (bytes.length < HEADER_BYTES) {
+    return undefined;
+  }
+  // The two bytes that say whether a database has a write-ahead log, which one in memory cannot.
+  bytes.fill(1, 18, 20);
+  return Database.deserialize(bytes, { strict: true });
+};
+
+/** Counts in a copy, which is brought to the schema of this lif so that every table is there. */
+const countIn = (database: Database): TaskCount => {
+  try {
+    const row = database.query<{ user_version: number }, []>('PRAGMA user_version').get();
+    const version = row?.user_version ?? 0;
+    if (version === RELOCATED_VERSION) {
+      return NONE;
+    }
+    if (version > MIGRATIONS.length) {
+      return { remedy: 'upgrade lif', unknown: 'a newer lif wrote it' };
+    }
+    // A damaged page can look like an empty table.
+    const checked = database.query<{ quick_check: string }, []>('PRAGMA quick_check(1)').get();
+    if (checked?.quick_check !== 'ok') {
+      return { unknown: 'it is damaged' };
+    }
+    for (const migration of MIGRATIONS.slice(version)) {
+      database.run(migration);
+    }
+    const found = database
+      .query<{ isKept: number; tasks: number }, []>(
+        `SELECT count(*) AS tasks, (${IS_KEPT}) AS isKept FROM task`,
+      )
+      .get();
+    return { isKept: found?.isKept === 1, tasks: found?.tasks ?? 0 };
+  } finally {
+    database.close();
+  }
+};
+
+/** Counts once, or answers `undefined` when another process changed the files meanwhile. */
+const tryCount = async (path: string, tmpdir: string): Promise<TaskCount | undefined> => {
+  const before = await stateOf(path);
+  const logs = await Promise.all(LOGS.map((log) => sizeOf(`${path}${log}`)));
+  const hasLog = logs.some((size) => size > 0);
+  if ((await sizeOf(path)) === 0) {
+    // SQLite would find nothing in it, and the log beside it can still hold tasks.
+    return hasLog ? { unknown: 'it is damaged (it is empty)' } : { ...NONE, isEmptyFile: true };
+  }
+  if (!hasLog) {
+    const copy = await openInMemory(path);
+    const count: TaskCount = copy === undefined ? { unknown: 'it is damaged' } : countIn(copy);
+    return (await stateOf(path)) === before ? count : undefined;
+  }
+  const folder = await mkdtemp(join(tmpdir, 'lif-'));
+  try {
+    const copy = join(folder, basename(path));
+    return (await copyDatabase(path, copy))
+      ? countIn(new Database(copy, { create: false, readwrite: true, strict: true }))
+      : undefined;
+  } finally {
+    await rm(folder, { force: true, recursive: true });
+  }
+};
+
+/** What an error from SQLite or the file system says about the count, or `undefined` for any other. */
+const unreadable = (error: unknown, tmpdir: string): TaskCount | undefined => {
+  if (error instanceof SQLiteError) {
+    return { unknown: `lif cannot read it (${error.code ?? 'SQLITE_ERROR'}: ${error.message})` };
+  }
+  return error instanceof Error && 'syscall' in error
+    ? {
+        remedy: `let lif read that file, and write the folder ${tmpdir}`,
+        unknown: `lif cannot read it through a copy in ${tmpdir} (${codeOf(error)})`,
+      }
+    : undefined;
+};
+
+/** How many tasks the database at `file` holds. One that is gone holds none. */
+export const countTasks = async (
+  { tmpdir }: Pick<Host, 'tmpdir'>,
+  file: string,
+): Promise<TaskCount> => {
+  const deadline = Date.now() + CHANGE_TIMEOUT_MS;
+  try {
+    // SQLite keeps the log beside the file that a symbolic link leads to.
+    const path = await realpath(file);
+    for (;;) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- Each try waits for the one before it.
+      const count = await tryCount(path, tmpdir);
+      if (count !== undefined) {
+        return count;
+      }
+      if (Date.now() > deadline) {
+        return { unknown: 'another process keeps changing it' };
+      }
+      // oxlint-disable-next-line eslint/no-await-in-loop -- As above.
+      await Bun.sleep(10);
+    }
+  } catch (error) {
+    if (codeOf(error) === 'ENOENT' && !(await Bun.file(file).exists())) {
+      return NONE;
+    }
+    const count = unreadable(error, tmpdir);
+    if (count === undefined) {
+      throw error;
+    }
+    return count;
+  }
+};
