@@ -1,6 +1,6 @@
 # lif
 
-A lightweight local task management tool built for agents.
+A local task board that enforces project rules for coding agents.
 
 ## Rules that bind every change
 

@@ -470,6 +470,10 @@ when it waits on nothing or is finished.
 On a task command, `--fields id,state` beside `--format json` keeps only the
 top-level fields you name.
 
+When a command takes `--format json` and then fails, its error is one line of
+JSON, the last line on standard error. Warnings can come before it. A mistake
+in `--format` itself is reported as text.
+
 Use `-` to read UTF-8 text from a pipe with `add --body`, `edit --body`,
 `move --note`, or in place of the text for `note` and `direction`.
 

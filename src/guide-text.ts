@@ -3,6 +3,7 @@
  * text, safe to print once it is escaped for Loom's markup, and its length is the printed length.
  */
 import type { Config, State } from './config';
+import { parentLevel } from './group-rule';
 import { plainLine } from './task';
 
 /** The most a hook may print. Agents cut or replace longer hook output. */
@@ -79,17 +80,32 @@ const statesSection = (config: Config): string => {
     `A new task starts in ${code(config.initial)}. lif refuses a move that is not listed here.`,
     states.map((state) => stateLine(config, state)).join('\n'),
     ...dependencyRule,
+    'A task in a state that is not listed here can move to any state.',
   ].join('\n\n');
 };
 
 const meaningList = (words: Iterable<{ readonly name: string; readonly means: string }>): string =>
   [...words].map(({ means, name }) => `- ${code(name)}: ${sentenceText(means)}`).join('\n');
 
-const groupsSection = ({ levels }: Config): string[] =>
-  levels.length === 0
+/** Which level each level but the outermost goes under, one sentence for each. */
+const nestingRule = (config: Config): string[] => {
+  const sentences = config.levels.flatMap(({ name }) => {
+    const parent = parentLevel(config, name);
+    return parent === null
+      ? []
+      : [`Every ${code(name)} goes under a group of level ${code(parent)}.`];
+  });
+  return sentences.length === 0 ? [] : [wrapped(sentences.join(' '))];
+};
+
+const groupsSection = (config: Config): string[] =>
+  config.levels.length === 0
     ? []
     : [
-        `## Groups\n\n${meaningList(levels)}\n\nBefore you start a task in a group, read the group's direction with\n\`lif group show\`.`,
+        '## Groups',
+        meaningList(config.levels),
+        ...nestingRule(config),
+        "Before you start a task in a group, read the group's direction with\n`lif group show`.",
       ];
 
 const tagsSection = ({ tags }: Config): string[] =>
@@ -119,7 +135,7 @@ const commandsSection = (config: Config): string => {
     ...move,
     '- `lif note 12 "Text"`: a note alone',
     '- `lif depend 12 9`: make task 12 wait on task 9',
-    '- `lif tree`: every group and its unfinished tasks',
+    '- `lif tree`: unfinished groups and their unfinished tasks',
     '- `lif --help`: everything else',
   ].join('\n');
 };

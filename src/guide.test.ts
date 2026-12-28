@@ -44,6 +44,8 @@ A new task starts in \`todo\`. lif refuses a move that is not listed here.
 - \`dropped\` (dropped): Will not be done. No moves.
 
 lif also refuses to start a task while a task it waits on is not done.
+
+A task in a state that is not listed here can move to any state.
 `;
 
 const GROUPS = `
@@ -71,7 +73,7 @@ const COMMANDS = `
 - \`lif move 12 review --note "What changed"\`: a move, with a note
 - \`lif note 12 "Text"\`: a note alone
 - \`lif depend 12 9\`: make task 12 wait on task 9
-- \`lif tree\`: every group and its unfinished tasks
+- \`lif tree\`: unfinished groups and their unfinished tasks
 - \`lif --help\`: everything else
 `;
 
@@ -194,7 +196,30 @@ describe('lif guide', () => {
     expect(guide).not.toContain('Before you start a task,');
     expect(guide).not.toContain('refuses to start');
     expect(guide).not.toContain('lif move');
-    expect(guide).toContain('- `idea` (open): An idea. No moves.\n\n## Commands\n');
+    expect(guide).toContain(
+      '- `idea` (open): An idea. No moves.\n\nA task in a state that is not listed here can move to any state.\n\n## Commands\n',
+    );
+  });
+
+  test('says which level each inner level goes under', async () => {
+    const { primary } = await board((text) =>
+      text.replace(
+        'groups: []',
+        `groups:
+  - { level: goal, means: "An outcome." }
+  - { level: initiative, means: "A way there." }
+  - { level: phase, means: "A step." }`,
+      ),
+    );
+
+    const guide = await run(primary, 'guide');
+
+    expect(guide).toContain(`- \`phase\`: A step.
+
+Every \`initiative\` goes under a group of level \`goal\`. Every \`phase\` goes
+under a group of level \`initiative\`.
+
+Before you start a task in a group,`);
   });
 
   test('takes the example move from any state when no state starts work', async () => {

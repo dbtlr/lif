@@ -5,7 +5,7 @@ lif tracks the tasks of one project and teaches agents that project's rules. The
 ## The board
 
 **Board**:
-The tasks, groups, and direction of one project, together with the config that governs them. A clone has one board.
+The tasks, groups, and direction of one project, together with the config that governs them. A clone has one board. An introduction may call lif itself a task board, as shorthand for a tool that keeps one.
 _Avoid_: project, workspace, database
 
 **Primary checkout**:

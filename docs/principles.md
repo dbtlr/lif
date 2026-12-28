@@ -20,7 +20,7 @@ Decide which kind a new configurable word is before building it. A closed word n
 
 ## 3. What lif teaches is rendered from what lif enforces
 
-Every configured word carries a sentence of meaning. The guide's rules are generated from the same config that lif enforces, so the lesson and the rule cannot disagree. The guide also carries the direction, which lif reads from the board.
+Every configured word carries a sentence of meaning. The guide's rules about a project are generated from the same config that lif enforces, and lif adds the rules it enforces in every project, so the lesson and the rule cannot disagree. The guide also carries the direction, which lif reads from the board.
 
 lif keeps no hand-written copy of a project's rules, in a skill, an instruction file, or its own documentation.
 
