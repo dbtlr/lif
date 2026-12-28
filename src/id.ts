@@ -8,11 +8,17 @@ export class TaskIdError extends FatalError {
 /** The ID of the task with this number. */
 export const formatId = (prefix: string, number: number): string => `${prefix}-${number}`;
 
+const withoutPrefix = (prefix: string, text: string): string =>
+  text.startsWith(`${prefix}-`) ? text.slice(prefix.length + 1) : text;
+
+/** Whether `text` is written as a task ID of this board or as the number alone. */
+export const isWrittenAsId = (prefix: string, text: string): boolean =>
+  /^[0-9]+$/.test(withoutPrefix(prefix, text));
+
 /** The number that `text` names, written as an ID of this board or as the number alone. */
 export const parseId = (prefix: string, text: string): number => {
-  const digits = text.startsWith(`${prefix}-`) ? text.slice(prefix.length + 1) : text;
-  const number = Number(digits);
-  if (/^[0-9]+$/.test(digits) && Number.isSafeInteger(number)) {
+  const number = Number(withoutPrefix(prefix, text));
+  if (isWrittenAsId(prefix, text) && Number.isSafeInteger(number)) {
     return number;
   }
   throw new TaskIdError(
@@ -33,7 +39,7 @@ export const formatGroupId = (prefix: string, number: number): string => `${pref
  * its number is too large to be a group's.
  */
 export const groupNumberIn = (prefix: string, text: string): number | undefined => {
-  const short = text.startsWith(`${prefix}-`) ? text.slice(prefix.length + 1) : text;
+  const short = withoutPrefix(prefix, text);
   const number = Number(short.slice(1));
   return /^g[0-9]+$/.test(short) && Number.isSafeInteger(number) ? number : undefined;
 };
