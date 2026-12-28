@@ -12,6 +12,7 @@
     "build": "loom build --target bun",
     "check": "vp check",
     "prepare": "vp config --no-agent",
+    "skills:loom": "loom init --only skill --no-input",
     "test": "bun test"
   },
   "dependencies": {
