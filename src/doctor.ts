@@ -8,17 +8,18 @@ import { Command, FatalError } from '@loomcli/core';
 import type { View, ViewContext } from '@loomcli/core';
 
 import { configFile, requireBoard } from './board';
-import type { FoundBoard } from './board';
+import type { BoardHost, FoundBoard } from './board';
 import { groupFaults, taskFaults } from './board-faults';
-import { codeOf, ConfigError, readConfig } from './config';
+import { ConfigError, readConfig } from './config';
 import type { Config } from './config';
 import { readDependencies } from './dependencies';
 import { readProjectDirection } from './directions';
-import { isTaken } from './files';
+import { codeOf, isTaken } from './files';
 import { shown } from './findings';
 import type { Finding } from './findings';
 import { listGroups } from './groups';
 import { buildOutline } from './outline';
+import { TwoDatabasesError } from './refusals';
 import {
   gitFaults,
   hookAdvice,
@@ -61,6 +62,21 @@ const unreadable = async ({ cause, file }: ConfigError): Promise<Finding> => {
         message: `The config at ${path} is a link that leads nowhere.`,
       }
     : { code, fix: 'Run `lif init` to create it.', message: `There is no config at ${path}.` };
+};
+
+/** The board, also when it has two databases. That stops every other command, and is a finding here. */
+const checkedBoard = async (
+  host: BoardHost,
+): Promise<{ readonly board: FoundBoard; readonly problems: readonly Finding[] }> => {
+  try {
+    return { board: await requireBoard(host), problems: [] };
+  } catch (error) {
+    if (!(error instanceof TwoDatabasesError)) {
+      throw error;
+    }
+    const { board, problem, remedy } = error;
+    return { board, problems: [{ code: 'two-databases', fix: remedy, message: problem }] };
+  }
 };
 
 const checkedConfig = async (
@@ -136,7 +152,7 @@ export const doctor = new Command('doctor', {
   .result<Report>({ views: { text: reportView } })
   .action(async (context) => {
     const { host, out } = context;
-    const board = await requireBoard(host);
+    const { board, problems: boardProblems } = await checkedBoard(host);
     const { config, problems: configProblems } = await checkedConfig(board);
     const { direction, problems: databaseProblems } = await checkedDatabase(board, config);
     const { approval, states } = await hookAdvice(context);
@@ -148,7 +164,12 @@ export const doctor = new Command('doctor', {
         ...approval,
         ...(await leftoverAdvice(board)),
       ],
-      problems: [...configProblems, ...databaseProblems, ...(await gitFaults(host, board))],
+      problems: [
+        ...boardProblems,
+        ...configProblems,
+        ...databaseProblems,
+        ...(await gitFaults(host, board)),
+      ],
     };
     await out.results(report);
     const count = report.problems.length;

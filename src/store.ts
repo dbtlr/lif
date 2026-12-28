@@ -21,14 +21,12 @@ import type { PromptContext } from '@loomcli/prompts';
 import { KEEP_MARKER, requireBoard } from './board';
 import type { Board, FoundBoard } from './board';
 import { readConfig } from './config';
-import { MIGRATIONS } from './migrations';
+import { canBeFile } from './files';
+import { MIGRATIONS, RELOCATED_VERSION } from './migrations';
 import { linkCheckout, sentence } from './refusals';
 
 /** How long a writer waits for another one before it gives up. */
 const BUSY_TIMEOUT_MS = 5000;
-
-/** The `user_version` of a database that was relocated, so that nothing writes it again. */
-const RELOCATED_VERSION = 2_147_483_647;
 
 /** The open databases that are left behind, each with where it belongs and whether it can go there. */
 const leftBehind = new WeakMap<Database, { readonly home: string; readonly canMove: boolean }>();
@@ -242,7 +240,7 @@ const requireContent = async (path: string): Promise<void> => {
   }
   const logs = await Promise.all(['-wal', '-journal'].map((suffix) => sizeOf(`${path}${suffix}`)));
   // Asked last, because another process can have made the database since.
-  if (logs.some((logged) => logged !== undefined && logged > 0) && !(await exists(path))) {
+  if (logs.some((logged) => logged !== undefined && logged > 0) && !(await canBeFile(path))) {
     throw new DatabaseError(
       `The database at ${escapeControlCharacters(path)} is missing, but its log is still there, which can hold recent tasks.`,
       `If you moved the database, put it back. Otherwise, ${setAside(path)}`,
@@ -456,7 +454,7 @@ export const inspectDatabase = async <Result>(
   const path = board.database;
   const canMove = path !== board.databaseHome && board.checkoutFault?.kind !== 'unlinked';
   await requireBoardContent(board);
-  if (!(await exists(path))) {
+  if (!(await exists(path)) && !(await canBeFile(path))) {
     await requireCreatable(path);
     return undefined;
   }
@@ -502,15 +500,31 @@ const retire = (database: Database): void => {
   });
 };
 
-/** Copies the database to `to` whole or not at all. */
-const copyTo = async (database: Database, to: string): Promise<void> => {
+/**
+ * Copies the database to `to` whole or not at all. Answers `false`, and leaves what is there, when
+ * another process made a database there meanwhile.
+ */
+export const copyTo = async (database: Database, to: string): Promise<boolean> => {
   const temporary = `${to}.${crypto.randomUUID()}`;
   try {
     database.run('VACUUM INTO ?', [temporary]);
-    await rename(temporary, to);
-  } catch (error) {
+    try {
+      // Unlike a rename, a link never replaces what is there.
+      await link(temporary, to);
+      return true;
+    } catch (error) {
+      const code = storageCode(error) ?? '';
+      if (code !== 'EEXIST' && !NO_LINKS.has(code)) {
+        throw error;
+      }
+      if (await exists(to)) {
+        return false;
+      }
+      await rename(temporary, to);
+      return true;
+    }
+  } finally {
     await removeDatabase(temporary);
-    throw error;
   }
 };
 
@@ -544,7 +558,9 @@ export const relocateDatabase = async ({
     if (await exists(to)) {
       return 'already-relocated';
     }
-    await copyTo(database, to);
+    if (!(await copyTo(database, to))) {
+      return 'already-relocated';
+    }
     copied = true;
     retire(database);
     database.close();
@@ -623,6 +639,10 @@ export const offerRelocation = async (
     }
   }
   const relocation = await relocateDatabase(board);
+  if (relocation === 'already-relocated') {
+    // The database that is there now can be another one, started while this run waited.
+    await requireBoard(context.host);
+  }
   await rm(join(board.directory, KEEP_MARKER), { force: true });
   return relocation;
 };

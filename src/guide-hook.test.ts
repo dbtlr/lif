@@ -14,6 +14,7 @@ import {
   plantGit,
   runGit,
   runLif,
+  secondDatabase,
   snapshot,
   temporaryDirectory,
 } from './testing';
@@ -217,6 +218,20 @@ describe('a board that cannot be used', () => {
       );
     },
   );
+});
+
+test('the hook says that there are two databases, and both files stay as they are', async () => {
+  const { primary } = await secondDatabase();
+  const before = await snapshot(primary);
+
+  const text = await hook(primary);
+  const failed = await runLif(primary, ['guide']);
+
+  expect(failed.exitCode).toBe(1);
+  expect(text).toBe(
+    explanation('cannot use it', failed.stderr.text.replace(/^lif: /, '').trimEnd()),
+  );
+  expect(await snapshot(primary)).toEqual(before);
 });
 
 describe('where there is no board', () => {

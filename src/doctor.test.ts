@@ -5,10 +5,12 @@ import { join } from 'node:path';
 
 import { MIGRATIONS } from './migrations';
 import {
+  age,
   editConfig,
   runGit,
   runLif,
   runPrinted,
+  secondDatabase,
   separateGitDirectory,
   snapshot,
   temporaryDirectory,
@@ -979,4 +981,20 @@ test('text from the board cannot restyle or move what is printed', async () => {
   const mock = await lif(primary, home, ['doctor']);
 
   expect(mock.stdout.text).toContain(String.raw`is in state {red}\u001b[2J,`);
+});
+
+test('a second database is a problem beside the others', async () => {
+  const { beside, home: shared, primary } = await secondDatabase();
+  const home = await homeWith('claude');
+  setState(shared, 1, 'checking');
+  await age(shared);
+
+  const { advice, exitCode, problems } = await report(primary, home);
+
+  expect(exitCode).toBe(1);
+  expect(problems.map(({ code }) => code)).toEqual(['two-databases', 'unknown-state']);
+  expect(advice.map(({ code }) => code)).toEqual(['hook-missing']);
+  expect(problems[0]?.message).toContain(beside);
+  expect(problems[0]?.message).toContain(shared);
+  expect(problems[0]?.fix).toContain('`git config core.worktree ');
 });

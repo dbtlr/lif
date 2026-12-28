@@ -1,4 +1,15 @@
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  stat,
+  utimes,
+  writeFile,
+} from 'node:fs/promises';
 import { join, relative } from 'node:path';
 
 import { processHandle } from '@loomcli/core';
@@ -50,9 +61,9 @@ export const PATH = host.env.PATH ?? '';
 
 export const programs = { [GIT]: git };
 
-/** A mock process in `cwd` with this machine's `PATH`, whose child `git` is real. */
+/** A mock process in `cwd` with this machine's `PATH` and temporary folder, whose child `git` is real. */
 export const mockIn = (cwd: string, fields: Parameters<typeof mockProcess>[0] = {}) =>
-  mockProcess({ cwd, programs, ...fields, env: { PATH, ...fields.env } });
+  mockProcess({ cwd, programs, ...fields, env: { PATH, TMPDIR: host.tmpdir, ...fields.env } });
 
 /** An executable `git` in `folder` that does nothing and fails, as a project could plant one. */
 export const plantGit = async (folder: string): Promise<string> => {
@@ -194,6 +205,37 @@ export const boardBelowRepository = async () => {
   await runLif(inner, ['add', 'Made outside git']);
   await runGit(root, 'init', '-q');
   return { inner, root };
+};
+
+/** The titles of the tasks that lif lists in `cwd`. */
+export const titles = async (cwd: string): Promise<string[]> => {
+  const mock = await runLif(cwd, ['list', '--format', 'json']);
+  return JSON.parse(mock.stdout.text).map((task: { title: string }) => task.title);
+};
+
+/**
+ * Dates the database long before now. lif waits a moment before it stops for a second database when
+ * the first was just written, because a relocation can be under way.
+ */
+export const age = (database: string): Promise<void> => utimes(database, 1, 1);
+
+/**
+ * A primary checkout with a board made before it was a repository, whose git directory is the
+ * separate folder `store/.git`, where lif then ran in a linked worktree. Git did not lead it to the
+ * checkout, so it has a second config, in `store/.lif/`, and a second database.
+ */
+export const secondDatabase = async () => {
+  const { gitDirectory, linked, primary } = await separateGitDirectory();
+  const outside = await temporaryDirectory();
+  await runLif(outside, ['init', '--prefix', 'one']);
+  await runLif(outside, ['add', 'In the checkout']);
+  await rename(join(outside, '.lif'), join(primary, '.lif'));
+  await runLif(linked, ['init', '--prefix', 'two']);
+  await runLif(linked, ['add', 'In the worktree']);
+  const beside = join(primary, '.lif', 'lif.db');
+  const home = join(gitDirectory, 'lif', 'lif.db');
+  await age(home);
+  return { beside, gitDirectory, home, linked, primary };
 };
 
 /** A terminal to run lif on, wide enough that no message wraps, where `keys` answer its questions. */

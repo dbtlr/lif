@@ -6,6 +6,7 @@ import { isAlias, isMap, isScalar, isSeq, parseDocument, visit } from 'yaml';
 import type { Document, YAMLError } from 'yaml';
 
 import type { Board } from './board';
+import { codeOf } from './files';
 import { isPrefix, PREFIX_RULE } from './prefix';
 import { isTag, TAG_RULE } from './tag-rule';
 
@@ -530,10 +531,6 @@ export class ConfigError extends FatalError {
     this.faults = faults;
   }
 }
-
-/** The system's code for a failed read, such as `ENOENT`. */
-export const codeOf = (error: unknown): string =>
-  error instanceof Error && 'code' in error ? String(error.code) : 'unknown error';
 
 const configText = async (file: string): Promise<string> => {
   try {
