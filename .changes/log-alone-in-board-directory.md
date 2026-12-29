@@ -1,3 +1,0 @@
-- Stop when `.lif/lif.db` is missing, its log still holds something, and there is no database under the shared Git directory. lif started a new, empty database there, and `lif doctor` found nothing to fix.
-- Fix every task command and `lif doctor` failing after a relocation was killed and the database under the shared Git directory was then moved away. lif passes over the emptied `.lif/lif.db`, and `lif init` no longer relocates it.
-- Report a database of one byte as damaged, and keep its log. lif took it for a new database, and the log was deleted.
