@@ -1,5 +1,5 @@
 import { readdir, readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 import Package from '../package.json';
 
@@ -16,12 +16,15 @@ below, which stays under its own licenses.
 
 const heading = (name: string): string => `${'='.repeat(80)}\n${name}\n${'='.repeat(80)}\n`;
 
-/** The folder of each package that the build puts into lif, by the package's name, in order. */
-const bundledPackages = async (): Promise<[name: string, folder: string][]> => {
+/**
+ * The folder and name of each package that the build puts into the program, in order. Two versions of
+ * one package are in two folders.
+ */
+const bundledPackages = async (root: string): Promise<[folder: string, name: string][]> => {
   const { metafile } = await Bun.build({
-    entrypoints: [join(ROOT, 'src', 'main.ts')],
+    entrypoints: [join(root, 'src', 'main.ts')],
     metafile: true,
-    root: ROOT,
+    root,
     target: 'bun',
   });
   if (metafile === undefined) {
@@ -32,11 +35,14 @@ const bundledPackages = async (): Promise<[name: string, folder: string][]> => {
     for (const file of Object.keys(inputs)) {
       const [folder, name] = /^.*node_modules\/((?:@[^/]+\/)?[^/]+)/u.exec(file) ?? [];
       if (folder !== undefined && name !== undefined) {
-        folders.set(name, join(ROOT, folder));
+        // Bun names the files from the working directory.
+        folders.set(resolve(folder), name);
       }
     }
   }
-  return [...folders].toSorted(([a], [b]) => (a < b ? -1 : 1));
+  return [...folders].toSorted(([a, one], [b, other]) =>
+    (one === other ? a < b : one < other) ? -1 : 1,
+  );
 };
 
 /** The license and notice files of the package in `folder`, with those it keeps in `licenses/`. */
@@ -77,11 +83,11 @@ const bunNotices = async (): Promise<string> => {
   return `${heading(`Bun ${version}`)}\n${text.trim()}\n`;
 };
 
-/** The notices of all the code that the build compiles into lif. */
-export const notices = async (): Promise<string> => {
-  const packages = await bundledPackages();
+/** The notices of all the code that the build compiles into the program of the checkout at `root`. */
+export const notices = async (root = ROOT): Promise<string> => {
+  const packages = await bundledPackages(root);
   const sections = await Promise.all([
-    ...packages.map(([name, folder]) => packageNotices(name, folder)),
+    ...packages.map(([folder, name]) => packageNotices(name, folder)),
     bunNotices(),
   ]);
   return [INTRODUCTION, ...sections].join('\n');
