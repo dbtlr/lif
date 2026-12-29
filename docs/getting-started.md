@@ -5,17 +5,28 @@ finishes. You can run both sides of this example in one terminal.
 
 ## Install lif
 
-**lif has no release yet, so this command does not work today.** Until the
-first one, [build lif from source](#build-lif-from-source).
-
 ```sh
 curl -fsSL https://raw.githubusercontent.com/dbtlr/lif/main/install.sh | sh
 ```
 
-You need Git, and macOS or Linux on arm64 or x64. The script checks the
-download against the release’s checksums and puts lif in `~/.local/bin`. If
-that folder is not on your PATH, it prints the line that adds it. To update
-later, run [`lif self-update`](reference/commands.md#self-update).
+You need Git, and macOS on Apple silicon or Linux on arm64 or x64. There is no
+binary for Intel Macs or Alpine Linux yet. The script checks the download
+against the release’s checksums and puts lif in `~/.local/bin`. If that folder
+is not on your PATH, it prints the line that adds it. To update later, run
+[`lif self-update`](reference/commands.md#self-update).
+
+### Verify where lif was built
+
+Each release has a signed attestation that this repository’s release workflow
+built the binary. Neither the script nor `lif self-update` checks it. To check
+it yourself, use the [GitHub CLI](https://cli.github.com), signed in:
+
+```sh
+gh attestation verify ~/.local/bin/lif --repo dbtlr/lif
+```
+
+It exits with an error if the file is not one that the repository’s workflows
+built and attested.
 
 ### Build lif from source
 
