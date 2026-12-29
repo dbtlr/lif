@@ -3,6 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "description": "A local task board that enforces project rules for coding agents.",
+  "license": "MIT",
   "author": "hi@dbtlr.com",
   "repository": {
     "type": "git",
@@ -16,8 +17,9 @@
     "build": "loom build --target bun",
     "check": "vp check",
     "compile": "loom build",
+    "notices": "bun scripts/notices.ts",
     "prepare": "vp config --no-agent",
-    "refresh:loom": "loom init --only skill --only install --no-input",
+    "refresh:loom": "loom init --only skill --only install --only changes --no-input",
     "test": "bun test"
   },
   "dependencies": {
