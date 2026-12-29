@@ -30,6 +30,11 @@ bun test
 bun run build
 ```
 
+`bun run check:all` runs these checks side by side after the install, which
+takes less time. It gives each test file a process of its own and prints the
+output of what failed. When you change a check in CI, change it in
+[scripts/check-all.ts](../scripts/check-all.ts) too.
+
 Installing runs `vp config`, which sets the clone’s `core.hooksPath` to
 `.vite-hooks/_`. The pre-commit hook checks staged files without fixing them.
 
