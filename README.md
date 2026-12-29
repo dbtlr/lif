@@ -12,15 +12,12 @@ on your machine, out of version control.
 
 ## Install
 
-**lif has no release yet, so this command does not work today.** Until the
-first one, [build lif from source](docs/getting-started.md#build-lif-from-source).
-
 ```sh
 curl -fsSL https://raw.githubusercontent.com/dbtlr/lif/main/install.sh | sh
 ```
 
-It puts one binary in `~/.local/bin`, for macOS and Linux. After that,
-`lif self-update` installs the newest release.
+It puts one binary in `~/.local/bin`, for macOS on Apple silicon and Linux on
+arm64 or x64. After that, `lif self-update` installs the newest release.
 
 ## What happens if an agent skips review?
 
