@@ -16,6 +16,7 @@
   "scripts": {
     "build": "loom build --target bun",
     "check": "vp check",
+    "check:all": "bun scripts/check-all.ts",
     "compile": "loom build",
     "notices": "bun scripts/notices.ts",
     "prepare": "vp config --no-agent",
