@@ -316,7 +316,8 @@ differences:
   and that line is never left out, so long rules can pass the limit.
 - When there is a board that lif cannot use, such as one with a config that is
   not valid, a database that cannot be opened,
-  [two databases](../guides/storage.md#a-board-has-two-databases), or a board
+  [two databases](../guides/storage.md#a-board-has-two-databases),
+  [a log without its database](../guides/storage.md#a-log-without-its-database), or a board
   [below the repository's top folder](../guides/storage.md#a-board-is-below-the-repositorys-top-folder),
   it prints what is wrong in place of the guide and exits 0.
 - It prints nothing and exits 0 when there is no board, when git is missing,
@@ -394,8 +395,9 @@ Advice
 | --- | --- |
 | `config-fault` | The config has a fault. There is one finding for each, with its line. |
 | `config-unreadable` | There is no config, or lif cannot read it. |
-| `database-unusable` | The database cannot be opened or written from this worktree, is damaged, or was written by a newer lif. A board with no database yet is not a problem, as long as lif can make one. |
+| `database-unusable` | The database cannot be opened or written from this worktree, is damaged, was written by a newer lif, or is missing while [its log is still there](../guides/storage.md#a-log-without-its-database). A board with no database yet is not a problem, as long as lif can make one. |
 | `two-databases` | There is a database [in `.lif/` and another](../guides/storage.md#a-board-has-two-databases) under the shared Git directory, and the one in `.lif/` holds a task, a group, or a direction, or lif cannot tell. The other findings are about the one under the shared Git directory. |
+| `log-without-database` | There is a database under the shared Git directory, and [a log without its database](../guides/storage.md#a-log-without-its-database) in `.lif/`, or where a link there leads. `lif doctor` does not open the database then, so it reports nothing about the tasks. |
 | `unknown-state` | A task is in a state the config does not define. |
 | `group-misfit` | A group's level or parent does not fit the config. |
 | `waits-on-dropped` | An unfinished task waits on a dropped task. |
@@ -425,10 +427,10 @@ neither. There are no hook findings on Windows.
 With no board, or where lif would stop any command, such as for a board
 [below the repository's top folder](../guides/storage.md#a-board-is-below-the-repositorys-top-folder),
 `doctor` fails as other commands do, with exit code 1 and no list. Two
-databases are the exception: `doctor` lists them first, and another reason to
-stop shows once they are settled. It also
-fails with no list when Git cannot read the repository, such as when its index
-is damaged.
+databases and [a log without its database](../guides/storage.md#a-log-without-its-database)
+are the exceptions: `doctor` lists them first, and another reason to stop
+shows once they are settled. It also fails with no list when Git cannot read
+the repository, such as when its index is damaged.
 
 `--format json` prints `problems` and `advice`. Each finding has a `code`, a
 `message` that says what is wrong, and a `fix`.

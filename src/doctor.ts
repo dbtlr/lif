@@ -19,7 +19,7 @@ import { shown } from './findings';
 import type { Finding } from './findings';
 import { listGroups } from './groups';
 import { buildOutline } from './outline';
-import { TwoDatabasesError } from './refusals';
+import { HiddenRecordsError, LogWithoutDatabaseError, TwoDatabasesError } from './refusals';
 import {
   gitFaults,
   hookAdvice,
@@ -65,8 +65,8 @@ const unreadable = async ({ cause, file }: ConfigError): Promise<Finding> => {
 };
 
 /**
- * The board, also when it has two databases, or only the log of one. Either stops every other command,
- * and is a finding here.
+ * The board, also when it has two databases, or a log without its database. Either stops every other
+ * command, and is a finding here.
  */
 const checkedBoard = async (
   host: BoardHost,
@@ -78,11 +78,13 @@ const checkedBoard = async (
       // `checkedDatabase` finds the same.
       return { board: await resolveBoard(host), problems: [] };
     }
-    if (!(error instanceof TwoDatabasesError)) {
+    if (!(error instanceof HiddenRecordsError)) {
       throw error;
     }
     const { board, problem, remedy } = error;
-    return { board, problems: [{ code: 'two-databases', fix: remedy, message: problem }] };
+    const { code } =
+      error instanceof TwoDatabasesError ? TwoDatabasesError : LogWithoutDatabaseError;
+    return { board, problems: [{ code, fix: remedy, message: problem }] };
   }
 };
 
@@ -127,6 +129,10 @@ const contentsOf = (database: Database, board: FoundBoard, config: Config | unde
 };
 
 const checkedDatabase = async (board: FoundBoard, config: Config | undefined) => {
+  // The advice can be to move this database back, so it stays closed: opening it leaves files there.
+  if (board.logPassedOver !== undefined) {
+    return { direction: null, problems: [] };
+  }
   try {
     const contents = await inspectDatabase(board, (database) =>
       contentsOf(database, board, config),

@@ -35,6 +35,7 @@ import {
   onTerminal,
   runGit,
   runLif,
+  runPrinted,
   snapshot,
   temporaryDirectory,
   titles,
@@ -1410,6 +1411,141 @@ test('a log left alone under the shared git directory stops lif init too', async
   expect(mock.exitCode).toBe(1);
   expect(mock.stderr.text).toContain(`${database} is missing, but its log is still there`);
   expect(await snapshot(root)).toEqual(before);
+});
+
+/**
+ * A board whose database a person moved to the shared git directory without its log, which stayed in
+ * the board directory and holds the task `Logged`.
+ */
+const logLeftBehind = async () => {
+  const paths = await boardLeftBehind();
+  await addAndDie(paths.from, 'Logged');
+  await mkdir(dirname(paths.to));
+  await rename(paths.from, paths.to);
+  return { ...paths, log: `${paths.from}-wal` };
+};
+
+/** What lif says about the log that `logLeftBehind` leaves. */
+const says = ({ from, log, to }: { from: string; log: string; to: string }) =>
+  `The database log at ${log} has no database beside it, and can hold recent tasks. The board uses the database at ${to}. Nothing was changed. If you moved that database from ${from} and have not used lif since, move it back: run \`mv -n ${to} ${from}\`. If \`lif init\` put it there, leave it: it is a copy, and the log does not belong to it. Otherwise, move ${from}-wal and ${from}-shm elsewhere and keep the log. Do not put it beside a database that was used since, because it can damage that one. Then run the command again.`;
+
+describe('a log left alone in the board directory beside a shared database', () => {
+  test.each(['list', 'add Second', 'guide', 'init'])(
+    'stops lif %s, names both, and no file changes',
+    async (command) => {
+      const paths = await logLeftBehind();
+      const before = await snapshot(paths.root);
+
+      const mock = await runLif(paths.root, command.split(' '));
+
+      expect(mock.exitCode).toBe(1);
+      expect(mock.stderr.text).toContain(says(paths));
+      expect(await snapshot(paths.root)).toEqual(before);
+    },
+  );
+
+  test('is a problem to lif doctor, which goes on with its other checks', async () => {
+    const { from, root } = await logLeftBehind();
+    await rm(join(root, '.lif', 'config.yaml'));
+    const before = await snapshot(root);
+
+    const mock = await runLif(root, ['doctor', '--format', 'json']);
+    const { advice, problems } = JSON.parse(mock.stdout.text);
+
+    expect(mock.exitCode).toBe(1);
+    expect(problems.map(({ code }: { code: string }) => code)).toEqual([
+      'log-without-database',
+      'config-unreadable',
+    ]);
+    expect(problems[0].message).toContain(`${from}-wal`);
+    expect(advice.map(({ code }: { code: string }) => code)).not.toContain('database-left-behind');
+    expect(await snapshot(root)).toEqual(before);
+  });
+
+  test('is told to a session by the hook', async () => {
+    const { log, root } = await logLeftBehind();
+
+    const mock = await runLif(root, ['guide', '--hook']);
+
+    expect(mock.exitCode).toBe(0);
+    expect(mock.stdout.text).toContain(`The database log at ${log} has no database beside it`);
+  });
+
+  test('keeps its task when the command that lif gives is run', async () => {
+    const { root } = await logLeftBehind();
+
+    const stopped = await runLif(root, ['list']);
+    await runPrinted(root, stopped.stderr.text, 'mv');
+
+    expect(await titles(root)).toEqual(['Made outside git', 'Logged']);
+  });
+
+  test('is out of the way once it is moved, as lif says', async () => {
+    const { from, root } = await logLeftBehind();
+    await Promise.all(['-wal', '-shm'].map((part) => rm(`${from}${part}`, { force: true })));
+
+    expect(await titles(root)).toEqual(['Made outside git']);
+  });
+
+  test('does not stop lif when it is empty', async () => {
+    const { log, root } = await logLeftBehind();
+    await writeFile(log, '');
+
+    expect(await titles(root)).toEqual(['Made outside git']);
+  });
+
+  test.each([
+    ['an absolute', (kept: string) => kept],
+    ['a relative', () => join('..', '..', 'kept', 'board.db')],
+  ])('keeps its task when the shared database is behind %s link', async (_, linkTo) => {
+    const { root, to } = await logLeftBehind();
+    const kept = join(root, 'kept', 'board.db');
+    await mkdir(dirname(kept));
+    await rename(to, kept);
+    await symlink(linkTo(kept), to);
+
+    const stopped = await runLif(root, ['list']);
+    await runPrinted(root, stopped.stderr.text, 'mv');
+
+    expect(await titles(root)).toEqual(['Made outside git', 'Logged']);
+
+    await runLif(root, ['init']);
+
+    expect(await titles(root)).toEqual(['Made outside git', 'Logged']);
+    expect(await Bun.file(kept).exists()).toBe(false);
+  });
+
+  test('gives a command that replaces nothing', async () => {
+    const { from, root } = await logLeftBehind();
+    await mkdir(from);
+    await writeFile(join(from, 'lif.db'), 'Something else');
+
+    const stopped = await runLif(root, ['list']);
+    const command = stopped.stderr.text.split('`').find((part) => part.startsWith('mv')) ?? '';
+    // Whether a system calls it a failure that nothing was moved differs.
+    await Bun.spawn(['/bin/sh', '-c', command], { stderr: 'ignore' }).exited;
+
+    expect(command).not.toBe('');
+    expect(await readFile(join(from, 'lif.db'), 'utf8')).toBe('Something else');
+  });
+
+  test('is found beside the missing target of a link', async () => {
+    const { database, root, target } = await linkedLog('in a repository');
+    const home = join(root, '.git', 'lif', 'lif.db');
+    await mkdir(dirname(home));
+    await rename(join(root, 'elsewhere', 'moved.db'), home);
+    const before = await snapshot(root);
+
+    const mock = await runLif(root, ['list']);
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stderr.text).toContain(
+      `The database log at ${target}-wal has no database beside it`,
+    );
+    expect(mock.stderr.text).toContain(`run \`mv -n ${home} ${target}\``);
+    expect(mock.stderr.text).not.toContain(`mv -n ${home} ${database}`);
+    expect(await snapshot(root)).toEqual(before);
+  });
 });
 
 describe('a relocation that was killed once the old database was retired', () => {

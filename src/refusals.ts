@@ -13,7 +13,10 @@ import { canBeFile, isDirectory, isFile, isSymbolicLink, isTaken } from './files
 import { shellWord } from './shell';
 import { requireBoardContent } from './store';
 import { countTasks } from './task-count';
-import type { TaskCount } from './task-count';
+import type { LoneLog, TaskCount } from './task-count';
+
+/** Joins names in a message. */
+export const LIST = new Intl.ListFormat('en');
 
 /** How long both databases of a relocation that is under way can hold its tasks. */
 const RELOCATION_GRACE_MS = 2000;
@@ -68,11 +71,11 @@ export const hideLink = (board: FoundBoard): string =>
 export const sentence = (advice: string): string =>
   advice.charAt(0).toUpperCase() + advice.slice(1);
 
-/** Two databases of one board, where using one can hide what the other holds. */
-export class TwoDatabasesError extends FatalError {
-  static override readonly code: string = 'two-databases';
-  override name = 'TwoDatabasesError';
-  /** The board as it was found, for `lif doctor`, which goes on with its other checks. */
+/** A stop that `lif doctor` lists as a problem and then goes on with its other checks. */
+export class HiddenRecordsError extends FatalError {
+  static override readonly code: string = 'hidden-records';
+  override name = 'HiddenRecordsError';
+  /** The board as it was found. */
   readonly board: FoundBoard;
   readonly problem: string;
   readonly remedy: string;
@@ -83,6 +86,18 @@ export class TwoDatabasesError extends FatalError {
     this.problem = problem;
     this.remedy = remedy;
   }
+}
+
+/** Two databases of one board, where using one can hide what the other holds. */
+export class TwoDatabasesError extends HiddenRecordsError {
+  static override readonly code = 'two-databases';
+  override name = 'TwoDatabasesError';
+}
+
+/** A log without its database in the board directory, where using the shared one can hide its tasks. */
+export class LogWithoutDatabaseError extends HiddenRecordsError {
+  static override readonly code = 'log-without-database';
+  override name = 'LogWithoutDatabaseError';
 }
 
 /** Says that a board waits for the next run, when the checkout must be put right before it moves. */
@@ -336,6 +351,30 @@ const refuseTwoDatabases = async (host: BoardHost, board: FoundBoard): Promise<v
   );
 };
 
+/** Stops for a log in the board directory that can hold tasks the shared database lacks. */
+const refuseLogPassedOver = async (
+  board: FoundBoard,
+  { database, files, log }: LoneLog,
+): Promise<never> => {
+  const { databaseHome } = board;
+  // The file and not a link to it, because SQLite looks for the log beside the file.
+  const moved = await realpath(databaseHome);
+  const moveBack = commandOr(
+    [moved, database],
+    `mv -n ${shellWord(moved)} ${shellWord(database)}`,
+    `move ${moved} to ${database}`,
+  );
+  throw new LogWithoutDatabaseError(
+    board,
+    escapeControlCharacters(
+      `The database log at ${log} has no database beside it, and can hold recent tasks. The board uses the database at ${databaseHome}.`,
+    ),
+    escapeControlCharacters(
+      `If you moved that database from ${database} and have not used lif since, move it back: ${moveBack}. If \`lif init\` put it there, leave it: it is a copy, and the log does not belong to it. Otherwise, move ${LIST.format(files)} elsewhere and keep the log. Do not put it beside a database that was used since, because it can damage that one. Then run the command again.`,
+    ),
+  );
+};
+
 /**
  * Stops when the board must not be used as it was found, or when `creating` one here would split the
  * clone. A board that has a config stays in use in an unusual checkout, as it was before.
@@ -349,6 +388,9 @@ export const refuseSplitBoard = async (
   // advice on a missing config is to run `lif init`, which makes none beside a log left alone.
   if (board.logAlone) {
     await requireBoardContent(board);
+  }
+  if (board.logPassedOver !== undefined) {
+    await refuseLogPassedOver(board, board.logPassedOver);
   }
   await refuseTwoDatabases(host, board);
   const { checkoutFault, configured, hiddenBoard } = board;

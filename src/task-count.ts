@@ -257,7 +257,13 @@ const leftOf = async (database: string): Promise<LoneLog | undefined> => {
  */
 export const loneLog = async (path: string): Promise<LoneLog | undefined> => {
   const end = (await isSymbolicLink(path)) ? await endOfLink(path) : undefined;
-  const alone = (end === undefined ? undefined : await leftOf(end)) ?? (await leftOf(path));
-  // Asked last, because another process can have made the database since.
-  return (await canBeFile(end ?? path)) ? undefined : alone;
+  const place = end ?? path;
+  // Asked first, because a relocation removes the log before the database: seen the other way round,
+  // the log of a moment ago would seem to be alone.
+  if (await canBeFile(place)) {
+    return undefined;
+  }
+  const alone = (await leftOf(place)) ?? (await leftOf(path));
+  // Asked again, because another process can have made the database since.
+  return (await canBeFile(place)) ? undefined : alone;
 };
