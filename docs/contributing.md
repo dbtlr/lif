@@ -25,6 +25,7 @@ From the root of the lif checkout, run the same checks as [CI](../.github/workfl
 ```sh
 bun install --frozen-lockfile
 bun run check
+bun run loom changelog check
 bun test
 bun run build
 ```
@@ -34,13 +35,46 @@ Installing runs `vp config`, which sets the clone’s `core.hooksPath` to
 
 `bun run check` checks formatting, lint, and types. Run `bun test` from the
 root so Bun loads the cleanup hook in [bunfig.toml](../bunfig.toml).
+`bun run loom changelog check` checks the [change fragments](#before-making-a-change).
 The build writes the CLI and its supporting files to `dist/`.
 
 `bun run compile` writes `dist/lif`, a binary that runs without Bun. The tests
 compile it too, and run the example in the [README](../README.md) against it.
+To run that example against a binary you already have, set `LIF_TEST_BINARY` to
+its absolute path.
+
+[THIRD_PARTY_NOTICES.txt](../THIRD_PARTY_NOTICES.txt) holds the licenses of the
+code compiled into lif. A test fails when it is out of date. After you change a
+dependency or the Bun version, run `bun run notices` and commit the result.
 
 ## Before making a change
 
 Read the [principles](principles.md), [architecture constraints](architecture.md),
 and [glossary](glossary.md), in that order. Keep the [documentation](writing.md)
 and command help consistent with the behavior you verify.
+
+When someone who uses lif can see your change, add a
+[change fragment](../.changes/README.md). The changelog is cut from them.
+
+## Cut a release
+
+A pushed `v*` tag publishes a release that anyone can install, so push one only
+with the owner’s go-ahead.
+
+1. On a branch, run `bun run loom changelog write`. It sets the version in
+   `package.json`, moves the fragments into [CHANGELOG.md](../CHANGELOG.md), and
+   dates the section. Add `--date YYYY-MM-DD` to date it another day.
+2. Open a pull request. It runs the [release workflow](../.github/workflows/release.yml),
+   which builds and tests the binary of each platform and publishes nothing.
+3. After the merge, tag the merged commit and push the tag. For 0.1.0:
+
+   ```sh
+   git tag v0.1.0 <commit>
+   git push origin v0.1.0
+   ```
+
+The workflow stops when the tag is not the version in `package.json`. It tests
+each binary on its own platform, attests all of them, and publishes the release
+only when every platform passed. If a job fails before the release is public,
+run the failed jobs again. If the code is at fault, or the release is already
+public, fix it in a new version, and never move a tag.

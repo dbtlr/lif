@@ -17,8 +17,9 @@ When a plan or a piece of code conflicts with one of these documents, the docume
 lif is a [Loom](https://github.com/dbtlr/loomcli) application. Load the `loom-typescript` skill before you change a command, its output, its errors, its tests, or the build.
 
 - This repository governs where it differs from the skill. The three documents above come first, and each command is a module directly in `src/`, not in `src/commands/`.
-- lif keeps no change fragments or changelog, so leave the `loom-changelog` skill aside until `.changes/` exists.
-- Loom writes both skills in `.agents/skills/`, and `.claude/skills/` links to them. Loom writes `install.sh` too. After you update `@loomcli/loom`, run `bun run refresh:loom` and commit what it changes. It refreshes only files that nobody edited, so leave `install.sh` as it is and put lif's own rules here.
+- A change that a user of lif can see adds a fragment in `.changes/`. The `loom-changelog` skill says how. [Cut a release](docs/contributing.md#cut-a-release) says how a version ships. Never push a `v*` tag without the owner's go-ahead, because the tag publishes the release.
+- After you update a dependency or the Bun version, run `bun run notices` and commit what it changes.
+- Loom writes both skills in `.agents/skills/`, and `.claude/skills/` links to them. Loom writes `install.sh` and `.changes/README.md` too. After you update `@loomcli/loom`, run `bun run refresh:loom` and commit what it changes. It refreshes only files that nobody edited, so leave both as they are and put lif's own rules here.
 
 ## Running lif while you develop it
 

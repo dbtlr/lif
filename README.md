@@ -66,3 +66,8 @@ If your project allows a direct move from `doing` to `done`,
 Code and Codex. When a session starts in a project with a board, the hook gives
 the agent [`lif guide`](docs/reference/commands.md#guide), which lif writes
 from that project’s config. In every other project it is silent.
+
+## License
+
+[MIT](LICENSE). The binary also holds code from
+[other projects](THIRD_PARTY_NOTICES.txt), under their own licenses.

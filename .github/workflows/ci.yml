@@ -32,6 +32,9 @@ jobs:
       - name: Check (format · lint · typecheck)
         run: bun run check
 
+      - name: Check the change fragments
+        run: bun run loom changelog check
+
       - name: Test
         run: bun test
 
