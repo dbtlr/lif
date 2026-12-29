@@ -168,6 +168,24 @@ describe('lif direction', () => {
     expect(await run(cwd, 'direction')).toBe('Kept\n');
   });
 
+  test.each(['g99999999999999999999999', 'lif-g99999999999999999999999'])(
+    'refuses the group ID %s, whose number is too large, and keeps the text',
+    async (id) => {
+      const cwd = await board();
+      await run(cwd, 'direction', 'Kept');
+
+      expect(await refusal(cwd, 'direction', id)).toContain(`"${id}" is not a group ID`);
+      expect(await run(cwd, 'direction')).toBe('Kept\n');
+    },
+  );
+
+  test('takes a text that only starts like a group ID as the text', async () => {
+    const cwd = await board();
+    await run(cwd, 'direction', 'g99999999999999999999999 is a large number');
+
+    expect(await run(cwd, 'direction')).toBe('g99999999999999999999999 is a large number\n');
+  });
+
   test('refuses a group ID from before the prefix was edited, and keeps the text', async () => {
     const cwd = await board();
     await run(cwd, 'direction', 'Kept');

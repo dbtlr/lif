@@ -8,7 +8,7 @@ import type { Config } from './config';
 import { readProjectDirection, writeGroupDirection, writeProjectDirection } from './directions';
 import { foundGroup } from './group-rule';
 import { listGroups } from './groups';
-import { formatGroupId, groupNumberIn, isWrittenAsId, parseGroupId } from './id';
+import { formatGroupId, isWrittenAsId, parseGroupId } from './id';
 import { openBoard, read, write } from './store';
 import { printedText } from './task';
 
@@ -40,8 +40,8 @@ const textFromStdin = async (host: Pick<Host, 'stdin' | 'terminal'>): Promise<st
 /** Whose direction a run names, where a `null` group is the project, and the new text if one is. */
 type Request = { readonly group: number | null; readonly text: string | undefined };
 
-/** A group ID with a prefix, of this board or another. */
-const PREFIXED_GROUP_ID = /^[a-z][a-z0-9]{0,9}-g[0-9]+$/;
+/** A text written as a group ID, alone or with the prefix of this board or another. */
+const WRITTEN_AS_GROUP_ID = /^(?:[a-z][a-z0-9]{0,9}-)?g[0-9]+$/;
 
 /** One argument written as a group ID names the group. Any other single one is the project's text. */
 const requestFrom = (
@@ -52,12 +52,11 @@ const requestFrom = (
   if (first === undefined) {
     return { group: null, text: undefined };
   }
-  // A group ID with another prefix is refused: before a config edit, it may have named a group here.
-  if (second !== undefined || PREFIXED_GROUP_ID.test(first)) {
-    return { group: parseGroupId(prefix, first), text: second };
-  }
-  const group = groupNumberIn(prefix, first);
-  return group === undefined ? { group: null, text: first } : { group, text: undefined };
+  // An ID that names no group here is refused. With another prefix, it may have named one before a
+  // config edit.
+  return second !== undefined || WRITTEN_AS_GROUP_ID.test(first)
+    ? { group: parseGroupId(prefix, first), text: second }
+    : { group: null, text: first };
 };
 
 /** What the run did. A symbol keeps it out of the JSON, which holds only the group and the text. */
