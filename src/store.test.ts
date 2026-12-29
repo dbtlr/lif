@@ -1201,6 +1201,217 @@ describe('a log left alone in the board directory', () => {
   });
 });
 
+/** Where a person can have put a link at `lif.db`. */
+const LINKED_IN = ['outside git', 'in a repository', 'under the shared git directory'] as const;
+
+/** A board with the task `First`, and the path of its database in `place`. */
+const boardFor = async (place: (typeof LINKED_IN)[number]) => {
+  if (place === 'under the shared git directory') {
+    const { primary } = await boardWithWorktree();
+    await runLif(primary, ['add', 'First']);
+    return { database: join(primary, '.git', 'lif', 'lif.db'), root: primary };
+  }
+  const root = await temporaryDirectory();
+  await runLif(root, ['init', '--prefix', 'lif']);
+  await runLif(root, ['add', 'First']);
+  if (place === 'in a repository') {
+    await runGit(root, 'init', '-q');
+  }
+  return { database: join(root, '.lif', 'lif.db'), root };
+};
+
+/**
+ * A board whose `lif.db` is a link to `target`, which was then moved to `moved`. The log beside the
+ * target holds the task `Logged`. With `hops`, the link leads there through a second, relative one.
+ */
+const linkedLog = async (place: (typeof LINKED_IN)[number], { hops = false } = {}) => {
+  const { database, root } = await boardFor(place);
+  const target = join(root, 'elsewhere', 'board.db');
+  await mkdir(dirname(target));
+  await rename(database, target);
+  if (hops) {
+    await mkdir(join(root, 'between'));
+    await symlink(join('..', 'elsewhere', 'board.db'), join(root, 'between', 'hop.db'));
+  }
+  await symlink(hops ? join(root, 'between', 'hop.db') : target, database);
+  await addAndDie(database, 'Logged');
+  const moved = join(root, 'elsewhere', 'moved.db');
+  await rename(target, moved);
+  return { database, moved, root, target };
+};
+
+describe('a link at lif.db whose target is gone, with a log beside the target', () => {
+  test.each(
+    LINKED_IN.flatMap((place) =>
+      ['list', 'add Second', 'guide', 'init', 'doctor'].map((command) => [place, command] as const),
+    ),
+  )('%s, stops lif %s, and no file changes', async (place, command) => {
+    const { database, root, target } = await linkedLog(place);
+    const before = await snapshot(root);
+
+    const mock = await runLif(root, command.split(' '));
+    const said = mock.stdout.text + mock.stderr.text;
+
+    expect(mock.exitCode).toBe(1);
+    expect(said).toContain(
+      `The database at ${database} is a link to ${target}, which is missing. Its log is still there, at ${target}-wal, and can hold recent tasks. If you moved the database, put it back.`,
+    );
+    // By their full names, because another project can keep a database beside this one.
+    expect(said).toContain(
+      `Otherwise, first move ${target}-wal and ${target}-shm elsewhere. Then restore the database from a copy`,
+    );
+    expect(await snapshot(root)).toEqual(before);
+  });
+
+  test.each(LINKED_IN)('%s, is found through a second link', async (place) => {
+    const { root, target } = await linkedLog(place, { hops: true });
+    const before = await snapshot(root);
+
+    const mock = await runLif(root, ['list']);
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stderr.text).toContain(`Its log is still there, at ${target}-wal`);
+    expect(await snapshot(root)).toEqual(before);
+  });
+
+  test.each(LINKED_IN)('%s, keeps its task for the database that is put back', async (place) => {
+    const { moved, root, target } = await linkedLog(place);
+    await runLif(root, ['list']);
+    await rename(moved, target);
+
+    expect(await titles(root)).toEqual(['First', 'Logged']);
+  });
+
+  test.each(LINKED_IN)('%s, is out of the way once it is moved, as lif says', async (place) => {
+    const { root, target } = await linkedLog(place);
+    await Promise.all(['-wal', '-shm'].map((part) => rm(`${target}${part}`, { force: true })));
+
+    expect(await titles(root)).toEqual([]);
+  });
+
+  test('is told to a session by the hook', async () => {
+    const { root, target } = await linkedLog('under the shared git directory');
+
+    const mock = await runLif(root, ['guide', '--hook']);
+
+    expect(mock.exitCode).toBe(0);
+    expect(mock.stdout.text).toContain(`Its log is still there, at ${target}-wal`);
+  });
+
+  test('comes before a log beside the link itself, which stops lif next', async () => {
+    const { database, root } = await boardFor('outside git');
+    await addAndDie(database, 'Beside the link');
+    const target = join(root, 'elsewhere', 'board.db');
+    await mkdir(dirname(target));
+    await rename(database, target);
+    await symlink(target, database);
+    await addAndDie(database, 'Logged');
+    await rename(target, join(root, 'elsewhere', 'moved.db'));
+
+    const first = await runLif(root, ['list']);
+    await Promise.all(['-wal', '-shm'].map((part) => rm(`${target}${part}`, { force: true })));
+    const next = await runLif(root, ['list']);
+
+    expect(first.exitCode).toBe(1);
+    expect(first.stderr.text).toContain(`Its log is still there, at ${target}-wal`);
+    expect(next.exitCode).toBe(1);
+    expect(next.stderr.text).toContain(`${database} is missing, but its log is still there`);
+  });
+
+  test.each([
+    ['a folder that is gone', join('..', 'gone'), false],
+    ['a link to a folder that is gone', join('..', 'way'), true],
+    ['a link to a folder', join('..', 'way'), false],
+  ])('is found when the link goes through %s and back', async (_, way, removed) => {
+    const { database, root } = await boardFor('outside git');
+    const target = join(root, 'far', 'board.db');
+    await mkdir(join(root, 'far', 'deep'), { recursive: true });
+    await symlink(join(root, 'far', 'deep'), join(root, 'way'));
+    await rename(database, target);
+    const back = way.endsWith('gone') ? '../far/board.db' : '../board.db';
+    await symlink(`${way}/${back}`, database);
+    if (removed) {
+      await rm(join(root, 'far', 'deep'), { recursive: true });
+    }
+
+    await addAndDie(database, 'Logged');
+
+    // The database is there, so its log is not alone, whatever the system makes of the link.
+    const there = await titles(root);
+    await addAndDie(database, 'Again');
+    await rename(target, join(root, 'moved.db'));
+    const before = await snapshot(root);
+    const mock = await runLif(root, ['list']);
+
+    expect(there).toEqual(['First', 'Logged']);
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stderr.text).toContain(`Its log is still there, at ${target}-wal`);
+    expect(await snapshot(root)).toEqual(before);
+  });
+
+  test('is found through more links than the system follows', async () => {
+    const { database, moved, root, target } = await linkedLog('outside git');
+    await rm(database);
+    let next = target;
+    for (let hop = 0; hop < 40; hop += 1) {
+      const step = join(root, `hop-${hop}`);
+      // oxlint-disable-next-line eslint/no-await-in-loop -- Each link leads to the one before it.
+      await symlink(next, step);
+      next = step;
+    }
+    await symlink(next, database);
+
+    const mock = await runLif(root, ['list']);
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stderr.text).toContain(`Its log is still there, at ${target}-wal`);
+
+    await rename(moved, target);
+
+    expect(await titles(root)).toEqual(['First', 'Logged']);
+  });
+
+  test('does not hide a log beside the link itself', async () => {
+    const { database, root, target } = await linkedLog('outside git');
+    await rename(`${target}-wal`, `${database}-wal`);
+    const before = await snapshot(root);
+
+    const mock = await runLif(root, ['list']);
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stderr.text).toContain(`${database} is missing, but its log is still there`);
+    expect(await snapshot(root)).toEqual(before);
+  });
+});
+
+test('lif doctor says nothing about files in a board directory that is gone', async () => {
+  const { database, root } = await boardFor('under the shared git directory');
+  await addAndDie(database, 'Logged');
+  await rename(database, join(root, 'moved.db'));
+  await rm(join(root, '.lif'), { recursive: true });
+
+  const mock = await runLif(root, ['doctor', '--format', 'json']);
+  const { problems } = JSON.parse(mock.stdout.text);
+
+  expect(problems.map(({ code }: { code: string }) => code)).toEqual([
+    'database-unusable',
+    'config-unreadable',
+  ]);
+});
+
+test('a log left alone under the shared git directory stops lif init too', async () => {
+  const { database, root } = await boardFor('under the shared git directory');
+  await addAndDie(database, 'Logged');
+  await rename(database, join(root, 'moved.db'));
+  const before = await snapshot(root);
+
+  const mock = await runLif(root, ['init']);
+
+  expect(mock.exitCode).toBe(1);
+  expect(mock.stderr.text).toContain(`${database} is missing, but its log is still there`);
+  expect(await snapshot(root)).toEqual(before);
+});
+
 describe('a relocation that was killed once the old database was retired', () => {
   test.each(['before', 'after'] as const)(
     'leaves the mark where the tests need it, %s the old database is closed',

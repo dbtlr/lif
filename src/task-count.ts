@@ -10,7 +10,7 @@ import { basename, join } from 'node:path';
 
 import type { Host } from '@loomcli/core';
 
-import { canBeFile, codeOf } from './files';
+import { canBeFile, codeOf, endOfLink, isSymbolicLink } from './files';
 import { MIGRATIONS, RELOCATED_VERSION } from './migrations';
 
 /** What makes a database one that lif never passes over, as a condition in SQL: anything recorded. */
@@ -221,18 +221,43 @@ export const isRetired = async (host: Pick<Host, 'tmpdir'>, file: string): Promi
   return 'tasks' in count && count.isRetired === true;
 };
 
-/** Whether a log that holds something is beside the place of the database at `path`, which is gone. */
-export const isLogAlone = async (path: string): Promise<boolean> => {
-  const logs = await Promise.all(
-    LOGS.map(async (log) => {
+/** The endings of every file that SQLite keeps beside a database. */
+const BESIDE = [...LOGS, '-shm'];
+
+/** A log that holds something, and the missing database it belongs to. */
+export type LoneLog = {
+  readonly database: string;
+  /** Every file that is left of that database, the log included. */
+  readonly files: readonly string[];
+  readonly log: string;
+};
+
+/** What is left of the missing `database`, when a log that holds something is. */
+const leftOf = async (database: string): Promise<LoneLog | undefined> => {
+  const found = await Promise.all(
+    BESIDE.map(async (ending) => {
+      const path = `${database}${ending}`;
       try {
-        const found = await stat(`${path}${log}`);
-        return found.isFile() && found.size > 0;
+        const file = await stat(path);
+        return file.isFile() ? [{ holds: LOGS.includes(ending) && file.size > 0, path }] : [];
       } catch {
-        return false;
+        return [];
       }
     }),
   );
+  const files = found.flat();
+  const log = files.find(({ holds }) => holds);
+  return log && { database, files: files.map(({ path }) => path), log: log.path };
+};
+
+/**
+ * The log that a missing database at `path` left behind, or `undefined`. When a symbolic link is
+ * there, SQLite keeps the database and its log where the link ends, so lif looks there first. A log
+ * beside the link itself is named once that one is gone.
+ */
+export const loneLog = async (path: string): Promise<LoneLog | undefined> => {
+  const end = (await isSymbolicLink(path)) ? await endOfLink(path) : undefined;
+  const alone = (end === undefined ? undefined : await leftOf(end)) ?? (await leftOf(path));
   // Asked last, because another process can have made the database since.
-  return logs.includes(true) && !(await canBeFile(path));
+  return (await canBeFile(end ?? path)) ? undefined : alone;
 };

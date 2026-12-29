@@ -177,7 +177,7 @@ export const doctor = new Command('doctor', {
         ...(board.logAlone
           ? [...databaseProblems, ...configProblems]
           : [...configProblems, ...databaseProblems]),
-        ...(await gitFaults(host, board)),
+        ...(board.exists ? await gitFaults(host, board) : []),
       ],
     };
     await out.results(report);
