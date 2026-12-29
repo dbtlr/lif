@@ -1,3 +1,9 @@
+# Changelog
+
+## v0.1.0 - 2026-12-29
+
+### Features
+
 - Add a local task board for one project. `lif init` starts it, every Git worktree of a clone shares it, and it stays out of version control.
 - Enforce the project's own lifecycle. The board's config names the states and the moves between them, and `lif move` refuses any other move and lists the ones that are allowed.
 - Add `lif add`, `lif edit`, `lif note`, `lif show`, and `lif list` to record tasks and find them, with a log of every note and move.
