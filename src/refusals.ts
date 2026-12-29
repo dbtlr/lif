@@ -40,12 +40,18 @@ export const commandOr = (paths: readonly string[], command: string, words: stri
 
 const gitDirectoryOf = ({ databaseHome }: FoundBoard): string => dirname(dirname(databaseHome));
 
-/** The variables that point git at another repository, or at another index, than the folder it runs in. */
-const GIT_POINTERS = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE'];
+/** The variables that point git at another repository, index, or config than the folder it runs in. */
+export const GIT_POINTERS = [
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_COMMON_DIR',
+  'GIT_CONFIG',
+];
 
 /**
- * A git command to print, with `args` as the shell reads them. lif ignores the variables that point git
- * elsewhere, so where this run has one, the command clears them for the shell it is pasted into.
+ * A git command to print, with `args` as the shell reads them. lif ignores `GIT_POINTERS` in its own
+ * runs of git, so where this run has one, the command clears them for the shell it is pasted into.
  */
 export const gitCommand = ({ env }: Pick<BoardHost, 'env'>, args: string): string =>
   GIT_POINTERS.some((name) => env[name] !== undefined)

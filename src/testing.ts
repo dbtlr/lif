@@ -188,6 +188,8 @@ export const ignoreBoardLink = (checkout: string): Promise<void> =>
 
 /** The variables with which a shell points git at the repository in `checkout`. */
 export const pointingGitAt = (checkout: string) => ({
+  GIT_COMMON_DIR: join(checkout, '.git'),
+  GIT_CONFIG: join(checkout, '.git', 'config'),
   GIT_DIR: join(checkout, '.git'),
   GIT_INDEX_FILE: join(checkout, '.git', 'index'),
   GIT_WORK_TREE: checkout,

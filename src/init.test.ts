@@ -434,6 +434,33 @@ describe('lif init where git sees the symbolic link at .lif', () => {
   );
 });
 
+describe('lif init where the link at .lif cannot be resolved', () => {
+  test.each([
+    ['a loop', '.lif'],
+    ['a link through a file', '../file/board'],
+    ['a link into a closed folder', '../closed/board'],
+  ])('gives the advice for %s, and names the link once the rule is there', async (_, target) => {
+    const { primary, root } = await repositoryWithWorktree();
+    const link = join(primary, '.lif');
+    const closed = join(root, 'closed');
+    await mkdir(join(closed, 'board'), { recursive: true });
+    await writeFile(join(root, 'file'), '');
+    await symlink(target, link);
+    await chmod(closed, 0o000);
+
+    const seen = await runLif(primary, ['init'], onTerminal());
+    await ignoreBoardLink(primary);
+    const hidden = await runLif(primary, ['init', '--prefix', 'demo'], onTerminal());
+    await chmod(closed, 0o700);
+
+    expect(seen.exitCode).toBe(1);
+    expect(seen.stderr.text).toContain('a line that holds only /.lif to');
+    expect(hidden.exitCode).toBe(1);
+    expect(hidden.stderr.text).toStartWith(`lif cannot create ${link}: `);
+    expect(hidden.stderr.text).toContain('EEXIST');
+  });
+});
+
 const CONFIG = join('.lif', 'config.yaml');
 const IGNORE = join('.lif', '.gitignore');
 
@@ -486,9 +513,47 @@ describe('lif init where git tracks a file of the board that is missing', () => 
     expect((await init(primary)).exitCode).toBe(0);
   });
 
-  test('gives a command that brings the file back, also in a sparse checkout', async () => {
+  test('stops for a folder whose name git spells in another Unicode form', async () => {
+    const { primary } = await repositoryWithWorktree();
+    // Git on macOS stores the composed form of this decomposed name.
+    const folder = 'e\u0301d';
+    const config = join(primary, folder, 'config.yaml');
+    await mkdir(join(primary, folder));
+    await writeFile(config, DEFAULT_CONFIG);
+    await runGit(primary, 'config', 'core.precomposeunicode', 'true');
+    await runGit(primary, 'add', '.');
+    await runGit(primary, 'commit', '-q', '-m', 'board');
+    await symlink(folder, join(primary, '.lif'));
+    await ignoreBoardLink(primary);
+    await rm(config);
+
+    const refused = await runLif(primary, ['init'], onTerminal());
+
+    expect(refused.exitCode).toBe(1);
+
+    const [, back = '', start = ''] = refused.stderr.text.split('. To ');
+    await runPrinted(primary, back, 'git -C ');
+    const doctor = await runLif(primary, ['doctor']);
+
+    expect(await configIn(primary)).toBe(DEFAULT_CONFIG);
+    expect(doctor.stdout.text).toContain('Git already tracks these files of the board');
+
+    await runPrinted(primary, start, 'git -C ');
+
+    expect(await runGit(primary, 'ls-files')).toBe('');
+  });
+
+  test.each([
+    ['', []],
+    [', with a sparse index', ['--cone', '--sparse-index']],
+  ])('gives a command that brings the file back in a sparse checkout%s', async (_, options) => {
     const { primary } = await repositoryMissing(CONFIG);
-    await runGit(primary, 'sparse-checkout', 'set', 'src');
+    // A sparse index folds a folder only beside one that is kept.
+    await mkdir(join(primary, 'src'));
+    await writeFile(join(primary, 'src', 'kept'), '');
+    await runGit(primary, 'add', 'src');
+    await runGit(primary, 'commit', '-q', '-m', 'src');
+    await runGit(primary, 'sparse-checkout', 'set', ...options, 'src');
 
     const refused = await runLif(primary, ['init'], onTerminal());
     await runPrinted(primary, refused.stderr.text.split('To bring')[1] ?? '', 'git -C ');
@@ -584,10 +649,16 @@ describe('lif init where git does not record the primary checkout', () => {
     expect(await configIn(primary)).toBe(DEFAULT_CONFIG);
   });
 
-  test('gives a command that records it here in a shell that points git elsewhere', async () => {
+  test.each([
+    'GIT_COMMON_DIR',
+    'GIT_CONFIG',
+    'GIT_DIR',
+    'GIT_INDEX_FILE',
+    'GIT_WORK_TREE',
+  ] as const)('gives a command that records it here in a shell that sets %s', async (name) => {
     const { gitDirectory, primary } = await separateGitDirectory();
     const other = await repositoryWithWorktree();
-    const env = pointingGitAt(other.primary);
+    const env = { [name]: pointingGitAt(other.primary)[name] };
 
     const refused = await runLif(primary, ['init'], { ...onTerminal(), env });
     await runPrinted(primary, refused.stderr.text, 'env ', env);

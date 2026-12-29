@@ -143,7 +143,7 @@ const refuseSeenBoard = async (host: BoardHost, board: FoundBoard): Promise<void
     );
   throw new BoardNotIgnoredError(
     escapeControlCharacters(
-      `lif stopped, because git tracks ${files.join(' and ')}, missing from ${checkout}, and would show what lif writes there as a change. Nothing was changed. To bring back what git tracks, ${advice('restore --ignore-skip-worktree-bits')}. To start without it, ${advice('rm --cached --sparse')}. Then run \`lif init\` again.`,
+      `lif stopped, because git tracks ${files.join(' and ')}, missing from ${checkout}, and would show what lif writes there as a change. Nothing was changed. To bring back what git tracks, ${advice('-c index.sparse=false restore --ignore-skip-worktree-bits')}. To start without it, ${advice('rm --cached --sparse')}. Then run \`lif init\` again.`,
     ),
   );
 };

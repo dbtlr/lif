@@ -6,7 +6,7 @@ import type { Host } from '@loomcli/core';
 
 import { canBeFile, codeOf, isDirectory, isFile, isSame, isSymbolicLink, isTaken } from './files';
 import { findGit } from './git-program';
-import { gitCommand, refuseSplitBoard } from './refusals';
+import { GIT_POINTERS, gitCommand, refuseSplitBoard } from './refusals';
 
 const BOARD_DIRECTORY = '.lif';
 export const CONFIG_FILE = 'config.yaml';
@@ -120,11 +120,7 @@ const git = async (host: BoardHost, args: readonly string[], directory = host.cw
     // git's messages in the words read below.
     env: {
       ...env,
-      GIT_COMMON_DIR: undefined,
-      GIT_CONFIG: undefined,
-      GIT_DIR: undefined,
-      GIT_INDEX_FILE: undefined,
-      GIT_WORK_TREE: undefined,
+      ...Object.fromEntries(GIT_POINTERS.map((name) => [name, undefined])),
       LC_ALL: 'C',
     },
   }).exited;
@@ -446,12 +442,15 @@ type GitView = {
   readonly isOutside: boolean;
 };
 
-/** The real path of the board directory, or the place in `checkout` where it would be made. */
+/** Codes of a path that leads nowhere, or nowhere that lif may look. */
+const UNRESOLVED = new Set(['ENOENT', 'ELOOP', 'ENOTDIR', 'EACCES', 'EPERM']);
+
+/** The real path of the board directory, or its place in `checkout` when it leads nowhere. */
 const realDirectory = async (directory: string, checkout: string): Promise<string> => {
   try {
     return await realpath(directory);
   } catch (error) {
-    if (codeOf(error) === 'ENOENT') {
+    if (UNRESOLVED.has(codeOf(error))) {
       return join(checkout, BOARD_DIRECTORY);
     }
     throw error;
@@ -473,6 +472,12 @@ const gitView = async ({ databaseHome, directory }: Board): Promise<GitView | un
     isOutside: isAbsolute(inside) || steps[0] === '..' || steps.includes('.git'),
   };
 };
+
+/**
+ * Whether git and the disk mean the same path. Git on macOS stores a name in its composed Unicode form,
+ * whatever form the disk has.
+ */
+const isSameName = (one: string, other: string): boolean => one.normalize() === other.normalize();
 
 /** Runs `git` on the primary checkout, because git run in it may find another repository, or none. */
 const gitOn = (host: BoardHost, { checkout, gitDirectory }: GitView, args: readonly string[]) =>
@@ -520,7 +525,7 @@ const countIgnored = async (
  * the board's. That folder can hold files of the project too.
  */
 const isBoardFile = async ({ checkout, inside }: GitView, file: string): Promise<boolean> => {
-  if (join(dirname(file)) !== join(inside)) {
+  if (!isSameName(join(dirname(file)), join(inside))) {
     return false;
   }
   const name = basename(file);
@@ -616,7 +621,9 @@ export const missingTracked = async (
   const tracked = await trackedAt(host, view, names);
   const taken = await Promise.all(names.map((file) => isTaken(join(checkout, file))));
   // By name, because git reads a folder's name as a pattern, which can match other files.
-  const files = names.filter((file, index) => tracked.includes(file) && taken[index] === false);
+  const files = names
+    .filter((_, index) => taken[index] === false)
+    .flatMap((name) => tracked.find((file) => isSameName(file, name)) ?? []);
   return files.length === 0 ? undefined : { checkout, files };
 };
 

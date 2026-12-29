@@ -18,9 +18,9 @@ With `--no-input` or no terminal, it uses that default.
 If `.lif/.gitignore` is already a regular file, lif keeps it. When there is
 no config yet and those rules would let Git see the board, `lif init` stops
 in a Git repository and names the line to add. Outside Git, it creates the
-board and warns. In a Git repository, `lif init` also stops when `.lif` is a
-symbolic link that Git can see, or when Git tracks the config or the ignore
-file and it is missing. See [storage](../guides/storage.md) for the details.
+board and warns. In a Git repository with no config yet, `lif init` also stops
+when `.lif` is a symbolic link that Git can see, or when Git tracks the config
+or the ignore file and it is missing. See [storage](../guides/storage.md) for the details.
 
 With a [separate Git directory](../guides/storage.md#separate-git-directories),
 `lif init` can stop before it creates anything and name the Git setting that

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { link, open, readdir, readFile, writeFile } from 'node:fs/promises';
+import { link, open, readdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { publish } from './publish';
@@ -57,6 +57,53 @@ describe('publishing a file where hard links cannot be made', () => {
 
     await expect(published).rejects.toThrow(`could not write ${file} (ENOSPC)`);
     expect(await readdir(directory)).toEqual([]);
+  });
+});
+
+/** Publishes with a handle whose methods `change` replaces. */
+const publishWith = (file: string, change: (handle: Awaited<ReturnType<typeof open>>) => void) =>
+  publish(file, 'new\n', {
+    calls: {
+      ...linkFailing('ENOTSUP'),
+      open: async (...args) => {
+        const handle = await open(...args);
+        change(handle);
+        return handle;
+      },
+    },
+  });
+
+describe('publishing a file that fails where hard links cannot be made', () => {
+  test('removes what it wrote when only closing the file fails', async () => {
+    const directory = await temporaryDirectory();
+    const file = join(directory, 'config.yaml');
+
+    const published = publishWith(file, (handle) => {
+      const close = handle.close.bind(handle);
+      handle.close = async () => {
+        await close();
+        throw failure('EDQUOT');
+      };
+    });
+
+    await expect(published).rejects.toThrow(`could not write ${file} (EDQUOT)`);
+    expect(await readdir(directory)).toEqual([]);
+  });
+
+  test('keeps a file that another program saved over it meanwhile', async () => {
+    const directory = await temporaryDirectory();
+    const file = join(directory, 'config.yaml');
+
+    const published = publishWith(file, (handle) => {
+      handle.writeFile = async () => {
+        await writeFile(`${file}.saved`, 'by a person\n');
+        await rename(`${file}.saved`, file);
+        throw failure('ENOSPC');
+      };
+    });
+
+    await expect(published).rejects.toThrow(`could not write ${file} (ENOSPC)`);
+    expect(await readFile(file, 'utf8')).toBe('by a person\n');
   });
 });
 

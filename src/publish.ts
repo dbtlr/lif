@@ -1,5 +1,6 @@
 /** Writes a new file of the board, on a file system with hard links or without them. */
-import { link, open, rm, writeFile } from 'node:fs/promises';
+import type { BigIntStats } from 'node:fs';
+import { link, lstat, open, rm, writeFile } from 'node:fs/promises';
 
 import { escapeControlCharacters, FatalError } from '@loomcli/core';
 
@@ -29,6 +30,14 @@ export const writing = async <Result>(
   }
 };
 
+/** Removes `file` while it is still the one that `made` describes, and not one saved over it since. */
+const removeMade = async (file: string, made: BigIntStats): Promise<void> => {
+  const found = await lstat(file, { bigint: true });
+  if (found.ino === made.ino && found.dev === made.dev) {
+    await rm(file);
+  }
+};
+
 /**
  * Creates `file` under its own name, where the file system has no hard links. A run that is killed
  * meanwhile can leave part of it. Answers `false` when it is already there.
@@ -43,20 +52,27 @@ const writeNew = async (file: string, content: string, calls: Calls): Promise<bo
     }
     throw error;
   }
+  let made: BigIntStats | undefined;
   try {
-    await handle.writeFile(content);
+    try {
+      await handle.writeFile(content);
+    } finally {
+      // Not before the write: exFAT gives a file another number with its first bytes.
+      made = await handle.stat({ bigint: true });
+      await handle.close();
+    }
     return true;
   } catch (error) {
-    await rm(file, { force: true });
+    if (made !== undefined) {
+      await removeMade(file, made);
+    }
     throw error;
-  } finally {
-    await handle.close();
   }
 };
 
 /**
- * Creates `file` whole or not at all, by way of the file `temporary` beside it. Answers `false` when
- * it is already there.
+ * Creates `file` by way of the file `temporary` beside it. Answers `false` when it is already there.
+ * With hard links it is there whole or not at all. Without them, another run can see part of it.
  */
 export const publish = (
   file: string,

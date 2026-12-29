@@ -1,3 +1,3 @@
 - Stop `lif init` when Git tracks the board's config or ignore file and it is missing from the checkout. A new one would have shown up as a change. The message says how to bring the file back or stop tracking it.
 - Report a symbolic link at `.lif` that Git can see, in `lif init` and `lif doctor`, with the rule that hides it.
-- Clear `GIT_DIR`, `GIT_WORK_TREE`, and `GIT_INDEX_FILE` in the `git rm` and `git config` commands that lif prints, when any of them is set, so they act on the repository that lif names.
+- Clear `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR`, and `GIT_CONFIG` in the Git commands that lif prints, when any of them is set, so they act on the repository that lif names.

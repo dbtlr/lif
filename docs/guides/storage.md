@@ -20,8 +20,10 @@ replaced, and the file it points to stays unchanged. If lif cannot read what
 is there, it stops and names the file. Once there is a config, `lif init`
 does not check the ignore file.
 
-An ignore file inside `.lif/` cannot hide everything. In a Git repository,
-`lif init` also stops, and changes nothing, in two more cases.
+An ignore file inside `.lif/` cannot hide everything. In a Git repository
+where the checkout has no config yet, `lif init` also stops, and changes
+nothing, in two more cases. Once there is a config, `lif doctor` reports a
+link that Git can see.
 
 - **`.lif` is a symbolic link that Git can see.** Add a line that holds only
   `/.lif` to `info/exclude` in the shared Git directory. A rule that ends with
