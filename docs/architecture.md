@@ -12,9 +12,17 @@ A second lookup would give a worktree its own empty board, and two agents in one
 
 A database in `.lif/` would stop every sandboxed agent in a linked worktree from recording its work.
 
-**A database left in the board directory stays in use.** A board made before its folder was a git repository has its database in `.lif/`. While there is no database under the shared git directory, the resolver names that file as the database, and names where it belongs. Where the resolver finds that file, lif starts no second database. A file in `.lif/` that a relocation has emptied and marked as relocated is not a database, and lif passes over it together with the database log beside it (`lif.db-wal` or `lif.db-journal`). A relocation that was killed can leave the mark in that log only, so lif reads the two together. While there is no database under the shared git directory, a database log in `.lif/` that holds something and has no `lif.db` beside it stops lif, because it can hold the only copy of recent tasks.
+**A database left in the board directory stays in use.** A board made before its folder was a git repository has its database in `.lif/`. While there is no database under the shared git directory, the resolver names that file as the database, and names where it belongs. Where the resolver finds that file, lif starts no second database. In a repository, a file in `.lif/` that a relocation has emptied and marked as relocated is not a database, and lif passes over it together with the database log beside it (`lif.db-wal` or `lif.db-journal`), whether or not there is a database under the shared git directory. A relocation that was killed can leave the mark in that log only, so lif reads the two together.
 
 An empty database under the shared git directory would hide every task the board already holds.
+
+**A database log without its database stops lif.** A database log that holds something can hold the only copy of recent tasks. When there is one in `.lif/` or under the shared git directory and the `lif.db` it belongs to is missing, lif stops and names the log, even when there is a database in the other of the two places. When `lif.db` is a symbolic link that leads nowhere, SQLite keeps the log beside the missing file where the link ends, through every link on the way. A log there stops lif in the same way, and so does a log beside `lif.db` itself.
+
+Going on would hide those tasks without a word, and a new database beside the log can cost them. SQLite deletes the log when it makes the database file itself. It writes a write-ahead log into a database that was made whole elsewhere and put there, for which the log was not made.
+
+**A database that a relocation emptied is never taken for an empty board.** When the file marked as relocated is where lif would keep the board's database, under the shared git directory or, outside git, in `.lif/`, lif stops. It says that the file holds no tasks, and that they are in the database it was relocated to.
+
+A new database there would hide that the tasks are somewhere else.
 
 **A database that holds anything recorded is never passed over.** A linked worktree that git told the wrong checkout can start a second database under the shared git directory. When lif would use the database under the shared git directory and the one in `.lif/` holds a task, a group, or a direction, lif stops and names both, even when the one it would use holds nothing. A person chooses. lif does not merge them. When lif cannot read the one in `.lif/` to tell, it does not pass over it without a word. From a place where git does not lead lif to both, lif cannot tell that there are two.
 
