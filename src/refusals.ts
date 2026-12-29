@@ -7,8 +7,9 @@ import { basename, dirname, join } from 'node:path';
 
 import { escapeControlCharacters, FatalError } from '@loomcli/core';
 
+import { CONFIG_FILE } from './board';
 import type { BoardHost, FoundBoard } from './board';
-import { isDirectory, isFile, isSymbolicLink, isTaken } from './files';
+import { canBeFile, isDirectory, isFile, isSymbolicLink, isTaken } from './files';
 import { shellWord } from './shell';
 import { requireContent } from './store';
 import { countTasks } from './task-count';
@@ -174,10 +175,19 @@ const bringBoard = async (hidden: string, directory: string): Promise<string> =>
   );
 };
 
+/** Brings only the config at `config` to `directory`, beside a database that is already there. */
+const bringConfig = (config: string, directory: string): string =>
+  commandOr(
+    [config, directory],
+    `mv ${shellWord(config)} ${shellWord(directory)}/`,
+    `move ${config} to ${directory}`,
+  );
+
 /**
  * How to go on when the only board is the hidden one. A board directory that is already there must
  * go first, because `mv` would put the board inside it. So must a database of the repository, which
- * can hold tasks that only lack a config.
+ * can hold tasks that only lack a config. A database in that directory can stay instead, when the
+ * config of the hidden board is brought to it.
  */
 const moveBoard = async (
   { directory: hidden, place }: NonNullable<FoundBoard['hiddenBoard']>,
@@ -186,11 +196,19 @@ const moveBoard = async (
   const bring = await bringBoard(hidden, directory);
   const start = `This repository has no board in its primary checkout, but there is one at ${hidden}. lif uses only a board in the primary checkout, where every worktree finds it. Nothing was changed.`;
   const checkout = dirname(directory);
-  if (place === 'below' && (await isFile(database))) {
+  if (place === 'below' && (await canBeFile(database))) {
     const inTheWay = [...new Set([...(exists ? [directory] : []), dirname(database)])].join(
       ' and ',
     );
     return `${start} The repository also has a database at ${database}, which can hold tasks. To use those tasks, run \`lif init\` in ${checkout}. To use the board at ${hidden} instead, first move ${inTheWay} out of the way, which sets those tasks aside. Then ${bring}, and run the command again.`;
+  }
+  // Beside the git directory, where the database here lacks only the config that is there.
+  if (dirname(database) === directory && (await canBeFile(database))) {
+    const bringOnly = bringConfig(join(hidden, CONFIG_FILE), directory);
+    const others = (await canBeFile(join(hidden, basename(database))))
+      ? ` The board at ${hidden} has a database of its own, which can hold other tasks, and this sets those aside.`
+      : '';
+    return `${start} The primary checkout also has a database at ${database}, which can hold tasks. To use those tasks, ${bringOnly}, and run the command again.${others} To use the board at ${hidden} instead, first move ${directory} out of the way, which sets those tasks aside. Then ${bring}, and run the command again.`;
   }
   const move = exists ? `First move ${directory} out of the way. Then ${bring}` : sentence(bring);
   const another =
@@ -229,12 +247,7 @@ const chooseDatabase = async (
   if (configured) {
     return `${choices} Either way, lif uses the config in ${directory} and not the one at ${otherConfig}, so copy over what you need from that one.`;
   }
-  const bring = commandOr(
-    [otherConfig, directory],
-    `mv ${shellWord(otherConfig)} ${shellWord(directory)}/`,
-    `move ${otherConfig} to ${directory}`,
-  );
-  return `${choices} Either way, bring the board's config to the primary checkout: ${bring}.`;
+  return `${choices} Either way, bring the board's config to the primary checkout: ${bringConfig(otherConfig, directory)}.`;
 };
 
 /** How to end with one database that every worktree finds. */

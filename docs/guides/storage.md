@@ -202,14 +202,19 @@ the directory is `storage/.git`, Git tells linked worktrees that `storage/`
 is the primary checkout, and lif cannot tell that it is not. `lif init` there
 creates a config in `storage/.lif/`, even if the primary checkout has a board.
 If that happened, record the checkout. If it has no config, lif then stops
-and gives the command that brings that one over. If it has its own config,
-lif uses it. You can then delete `storage/.lif/`, unless it holds a `lif.db`.
-That file can hold tasks that are nowhere else.
+and gives the command that brings that one over. If the checkout's `.lif/`
+holds a database, the message names it, because it can hold tasks. To keep
+them, move only the config there, with the command that the message gives
+first. If the checkout has its own config, lif uses it. You can then delete
+`storage/.lif/`, unless it holds a `lif.db`. That file can hold tasks that
+are nowhere else.
 
-If the primary checkout has a database in its `.lif/` too, a command in it
-stops, because [the board has two databases](#a-board-has-two-databases). The
-message then starts with the command that records the checkout, and says what
-to do about the second config.
+If a task command ran in the linked worktree too, there is also a database
+under the shared Git directory. When the primary checkout then has one in its
+`.lif/`, a command in it stops, because
+[the board has two databases](#a-board-has-two-databases). The message starts
+with the command that records the checkout, and says what to do about the
+second config.
 
 ## Git does not find the repository from the checkout
 
