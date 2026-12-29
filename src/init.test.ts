@@ -6,11 +6,14 @@ import { lif } from './application';
 import { removeLink } from './init';
 import {
   boardLeftBehind,
+  ignoreBoardLink,
   mockIn,
   onTerminal,
+  pointingGitAt,
   repositoryWithWorktree,
   runGit,
   runLif,
+  runPrinted,
   separateGitDirectory,
   snapshot,
   temporaryDirectory,
@@ -352,6 +355,7 @@ const repositoryWithLinkedBoard = async (target: string) => {
   await mkdir(real, { recursive: true });
   await writeFile(join(real, '.gitignore'), 'notes.md\n');
   await symlink(target, join(primary, '.lif'));
+  await ignoreBoardLink(primary);
   return { primary, real };
 };
 
@@ -391,6 +395,137 @@ describe('lif init where .lif is a symbolic link', () => {
     expect(mock.exitCode).toBe(1);
     expect(mock.stderr.text).toContain('Add a last line that holds only *');
     expect(await readdir(real)).toEqual(['.gitignore']);
+  });
+});
+
+describe('lif init where git sees the symbolic link at .lif', () => {
+  test.each(['../elsewhere', 'board', '../missing'])(
+    'stops at a link to %s, changing nothing, until the advised rule is there',
+    async (target) => {
+      const { linked, primary, root } = await repositoryWithWorktree();
+      await symlink(target, join(primary, '.lif'));
+      if (target !== '../missing') {
+        await mkdir(join(primary, target));
+      }
+      // Git shows a link under a rule that ends with a slash, which covers folders alone.
+      await writeFile(join(primary, '.gitignore'), '.lif/\n');
+      const before = await snapshot(root);
+
+      const refused = await runLif(linked, ['init'], onTerminal());
+
+      expect(refused.exitCode).toBe(1);
+      expect(refused.stderr.text).toContain(`${join(primary, '.lif')} is a symbolic link`);
+      expect(refused.stderr.text).toContain(
+        `a line that holds only /.lif to ${join(primary, '.git', 'info', 'exclude')}`,
+      );
+      expect(await snapshot(root)).toEqual(before);
+
+      if (target === '../missing') {
+        return;
+      }
+      await ignoreBoardLink(primary);
+      const retried = await init(linked, '--prefix', 'demo');
+
+      expect(retried.exitCode).toBe(0);
+      expect(await runGit(primary, 'status', '--porcelain', '--untracked-files=all')).toBe(
+        '?? .gitignore\n',
+      );
+    },
+  );
+});
+
+const CONFIG = join('.lif', 'config.yaml');
+const IGNORE = join('.lif', '.gitignore');
+
+/** A repository that tracks a config and an ignore file of a board, where `missing` are not on disk. */
+const repositoryMissing = async (...missing: string[]) => {
+  const checkouts = await repositoryWithWorktree();
+  const { primary } = checkouts;
+  await mkdir(join(primary, '.lif'));
+  await writeFile(join(primary, CONFIG), DEFAULT_CONFIG);
+  await writeFile(join(primary, IGNORE), '# shared\n*\n');
+  await runGit(primary, 'add', '--force', CONFIG, IGNORE);
+  await runGit(primary, 'commit', '-q', '-m', 'board');
+  await Promise.all(missing.map((file) => rm(join(primary, file), { recursive: true })));
+  return checkouts;
+};
+
+describe('lif init where git tracks a file of the board that is missing', () => {
+  test.each([
+    ['the config', [CONFIG], [CONFIG]],
+    ['the ignore file, with no config tracked', [IGNORE, CONFIG], [IGNORE]],
+    ['the whole folder', ['.lif'], [CONFIG, IGNORE]],
+  ])('stops for %s, changing nothing', async (what, missing, named) => {
+    const { linked, primary, root } = await repositoryMissing(...missing);
+    if (what.includes('no config')) {
+      await runGit(primary, 'rm', '-q', '--cached', CONFIG);
+    }
+    const before = await snapshot(root);
+    const folder = await readdir(primary);
+
+    const refused = await runLif(linked, ['init'], onTerminal());
+
+    expect(refused.exitCode).toBe(1);
+    expect(refused.stderr.text).toStartWith(
+      `lif stopped, because git tracks ${named.join(' and ')}, `,
+    );
+    expect(await snapshot(root)).toEqual(before);
+    expect(await readdir(primary)).toEqual(folder);
+  });
+
+  test('leaves out a missing file whose path the name of the folder matches as a pattern', async () => {
+    const { primary } = await repositoryWithWorktree();
+    await mkdir(join(primary, '[x]'));
+    await mkdir(join(primary, 'x'));
+    await writeFile(join(primary, 'x', 'config.yaml'), "the project's own");
+    await runGit(primary, 'add', 'x');
+    await rm(join(primary, 'x', 'config.yaml'));
+    await symlink('[x]', join(primary, '.lif'));
+    await ignoreBoardLink(primary);
+
+    expect((await init(primary)).exitCode).toBe(0);
+  });
+
+  test('gives a command that brings the file back, also in a sparse checkout', async () => {
+    const { primary } = await repositoryMissing(CONFIG);
+    await runGit(primary, 'sparse-checkout', 'set', 'src');
+
+    const refused = await runLif(primary, ['init'], onTerminal());
+    await runPrinted(primary, refused.stderr.text.split('To bring')[1] ?? '', 'git -C ');
+    const retried = await init(primary);
+
+    expect(await configIn(primary)).toBe(DEFAULT_CONFIG);
+    expect(retried.stdout.text).toContain('A board already exists');
+  });
+
+  test('gives a command that untracks the file, and then creates the board', async () => {
+    const { primary } = await repositoryMissing('.lif');
+
+    const refused = await runLif(primary, ['init'], onTerminal());
+    await runPrinted(primary, refused.stderr.text.split('To start')[1] ?? '', 'git -C ');
+    const retried = await init(primary, '--prefix', 'other');
+
+    expect(retried.exitCode).toBe(0);
+    expect(await configIn(primary)).toContain('\nprefix: other\n');
+    expect(await runGit(primary, 'ls-files')).toBe('');
+  });
+
+  test('gives commands that act here in a shell that points git elsewhere', async () => {
+    const other = await repositoryMissing('.lif');
+    const { primary } = await repositoryMissing('.lif');
+    const env = pointingGitAt(other.primary);
+
+    const refused = await runLif(primary, ['init'], { ...onTerminal(), env });
+    const [, back = '', start = ''] = refused.stderr.text.split('. To ');
+    await runPrinted(primary, back, 'env ', env);
+
+    expect(await configIn(primary)).toBe(DEFAULT_CONFIG);
+
+    await runPrinted(primary, start, 'env ', env);
+
+    expect(await runGit(primary, 'ls-files')).toBe('');
+    expect(await readdir(other.primary)).toEqual(['.git']);
+    expect(await runGit(other.primary, 'ls-files')).toBe(`${IGNORE}\n${CONFIG}\n`);
   });
 });
 
@@ -447,6 +582,20 @@ describe('lif init where git does not record the primary checkout', () => {
 
     expect(created.exitCode).toBe(0);
     expect(await configIn(primary)).toBe(DEFAULT_CONFIG);
+  });
+
+  test('gives a command that records it here in a shell that points git elsewhere', async () => {
+    const { gitDirectory, primary } = await separateGitDirectory();
+    const other = await repositoryWithWorktree();
+    const env = pointingGitAt(other.primary);
+
+    const refused = await runLif(primary, ['init'], { ...onTerminal(), env });
+    await runPrinted(primary, refused.stderr.text, 'env ', env);
+
+    expect(
+      await runGit(primary, 'config', '--file', join(gitDirectory, 'config'), 'core.worktree'),
+    ).toBe(`${primary}\n`);
+    await expect(runGit(other.primary, 'config', 'core.worktree')).rejects.toThrow();
   });
 
   test('leaves a board that is already there in use', async () => {

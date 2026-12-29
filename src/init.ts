@@ -4,14 +4,15 @@ import { basename, dirname, join } from 'node:path';
 import { Command, escapeControlCharacters, FatalError } from '@loomcli/core';
 import { text } from '@loomcli/prompts';
 
-import { hiddenFromGit, IGNORE_ALL, resolveBoard } from './board';
-import type { Board, BoardHost } from './board';
+import { hiddenFromGit, IGNORE_ALL, isLinkSeenByGit, missingTracked, resolveBoard } from './board';
+import type { Board, BoardHost, FoundBoard } from './board';
 import { defaultConfig } from './config';
 import { codeOf, isSymbolicLink } from './files';
 import { offerHook } from './hook-offer';
 import { prefixFrom, validPrefix } from './prefix';
 import { publish, temporaryFor, writing } from './publish';
-import { refuseSplitBoard } from './refusals';
+import { commandOr, gitCommand, hideLink, refuseSplitBoard } from './refusals';
+import { shellWord } from './shell';
 import { offerRelocation, shownPath } from './store';
 import type { BoardContext } from './store';
 
@@ -117,6 +118,36 @@ const settleIgnoreFile = async (
   }
 };
 
+/** Stops when git would see a new board whatever its ignore file says. */
+const refuseSeenBoard = async (host: BoardHost, board: FoundBoard): Promise<void> => {
+  if (await isLinkSeenByGit(host, board)) {
+    throw new BoardNotIgnoredError(
+      escapeControlCharacters(
+        `lif stopped, because ${board.directory} is a symbolic link that git can see, and an ignore file inside the folder cannot hide the link. Nothing was changed. ${hideLink(board)} Then run \`lif init\` again.`,
+      ),
+    );
+  }
+  const missing = await missingTracked(host, board);
+  if (missing === undefined) {
+    return;
+  }
+  const { checkout, files } = missing;
+  const advice = (args: string) =>
+    commandOr(
+      [checkout, ...files],
+      gitCommand(
+        host,
+        `-C ${shellWord(checkout)} --literal-pathspecs ${args} -- ${files.map(shellWord).join(' ')}`,
+      ),
+      `in ${checkout}, run \`${gitCommand(host, `--literal-pathspecs ${args}`)}\` on ${files.join(' and ')}`,
+    );
+  throw new BoardNotIgnoredError(
+    escapeControlCharacters(
+      `lif stopped, because git tracks ${files.join(' and ')}, missing from ${checkout}, and would show what lif writes there as a change. Nothing was changed. To bring back what git tracks, ${advice('restore --ignore-skip-worktree-bits')}. To start without it, ${advice('rm --cached --sparse')}. Then run \`lif init\` again.`,
+    ),
+  );
+};
+
 /** Offers to relocate a left-behind database, and says what became of it. */
 const relocate = async (board: Board, context: BoardContext): Promise<void> => {
   const outcome = await offerRelocation(board, context);
@@ -148,6 +179,7 @@ export const init = new Command('init', { description: 'Create the board for thi
         : relocate(board, context));
       return;
     }
+    await refuseSeenBoard(host, board);
     const offered = prefixFrom(basename(dirname(board.directory)));
     const prefix =
       options.prefix ??

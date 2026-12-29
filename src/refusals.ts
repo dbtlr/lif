@@ -38,6 +38,24 @@ export class UnlinkedCheckoutError extends FatalError {
 export const commandOr = (paths: readonly string[], command: string, words: string): string =>
   paths.some((path) => escapeControlCharacters(path) !== path) ? words : `run \`${command}\``;
 
+const gitDirectoryOf = ({ databaseHome }: FoundBoard): string => dirname(dirname(databaseHome));
+
+/** The variables that point git at another repository, or at another index, than the folder it runs in. */
+const GIT_POINTERS = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE'];
+
+/**
+ * A git command to print, with `args` as the shell reads them. lif ignores the variables that point git
+ * elsewhere, so where this run has one, the command clears them for the shell it is pasted into.
+ */
+export const gitCommand = ({ env }: Pick<BoardHost, 'env'>, args: string): string =>
+  GIT_POINTERS.some((name) => env[name] !== undefined)
+    ? `env ${GIT_POINTERS.map((name) => `-u ${name}`).join(' ')} git ${args}`
+    : `git ${args}`;
+
+/** What hides a symbolic link at `.lif` from git, which no ignore file inside the folder can do. */
+export const hideLink = (board: FoundBoard): string =>
+  `Add a line that holds only /.lif to ${join(gitDirectoryOf(board), 'info', 'exclude')}. If a .gitignore of the project still shows the link, put a folder there in its place.`;
+
 /** Upper-cases the first letter, for advice that starts a sentence. */
 export const sentence = (advice: string): string =>
   advice.charAt(0).toUpperCase() + advice.slice(1);
@@ -67,8 +85,8 @@ const boardWaiting = ({ configured, hiddenBoard }: FoundBoard): string =>
 
 const checkoutOf = ({ directory }: FoundBoard): string => dirname(directory);
 
-const recordAdvice = (checkout: string, option: string): string => {
-  const record = `git config${option} core.worktree`;
+const recordAdvice = (host: BoardHost, checkout: string, option: string): string => {
+  const record = gitCommand(host, `config${option} core.worktree`);
   return commandOr(
     [checkout],
     `${record} ${shellWord(checkout)}`,
@@ -76,15 +94,13 @@ const recordAdvice = (checkout: string, option: string): string => {
   );
 };
 
-const recordCheckout = (board: FoundBoard, option: string): string => {
+const recordCheckout = (host: BoardHost, board: FoundBoard, option: string): string => {
   const checkout = checkoutOf(board);
-  const advice = recordAdvice(checkout, option);
+  const advice = recordAdvice(host, checkout, option);
   return `lif stopped, because git does not record that ${checkout} is the primary checkout, so linked worktrees would not find a board here. Nothing was changed. ${sentence(advice)}, then run the command again.${boardWaiting(board)}`;
 };
 
 const linkOf = (board: FoundBoard): string => join(checkoutOf(board), '.git');
-
-const gitDirectoryOf = ({ databaseHome }: FoundBoard): string => dirname(dirname(databaseHome));
 
 /** What makes git find the repository from inside a checkout that has no `.git`. */
 const linkAdvice = (board: FoundBoard): string => {
@@ -216,6 +232,7 @@ const chooseDatabase = async (
 
 /** How to end with one database that every worktree finds. */
 const oneDatabase = async (
+  host: BoardHost,
   board: FoundBoard,
   passedOver: NonNullable<FoundBoard['passedOver']>,
 ): Promise<string> => {
@@ -233,7 +250,7 @@ const oneDatabase = async (
   const first =
     checkoutFault.kind === 'unlinked'
       ? `${linkAdvice(board)}, so that git finds the repository from the primary checkout`
-      : `${recordAdvice(checkoutOf(board), checkoutFault.option)}, so that linked worktrees find the board here`;
+      : `${recordAdvice(host, checkoutOf(board), checkoutFault.option)}, so that linked worktrees find the board here`;
   return `First ${first}. Then ${choices} ${again}`;
 };
 
@@ -295,7 +312,7 @@ const refuseTwoDatabases = async (host: BoardHost, board: FoundBoard): Promise<v
   throw new TwoDatabasesError(
     board,
     escapeControlCharacters(problem),
-    escapeControlCharacters(`${tell}${await oneDatabase(board, passedOver)}`),
+    escapeControlCharacters(`${tell}${await oneDatabase(host, board, passedOver)}`),
   );
 };
 
@@ -332,7 +349,7 @@ export const refuseSplitBoard = async (
   }
   if (checkoutFault?.kind === 'unrecorded') {
     throw new UnrecordedCheckoutError(
-      escapeControlCharacters(recordCheckout(board, checkoutFault.option)),
+      escapeControlCharacters(recordCheckout(host, board, checkoutFault.option)),
     );
   }
   if (checkoutFault?.kind === 'unlinked') {

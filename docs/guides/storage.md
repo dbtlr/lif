@@ -20,6 +20,22 @@ replaced, and the file it points to stays unchanged. If lif cannot read what
 is there, it stops and names the file. Once there is a config, `lif init`
 does not check the ignore file.
 
+An ignore file inside `.lif/` cannot hide everything. In a Git repository,
+`lif init` also stops, and changes nothing, in two more cases.
+
+- **`.lif` is a symbolic link that Git can see.** Add a line that holds only
+  `/.lif` to `info/exclude` in the shared Git directory. A rule that ends with
+  a slash, such as `.lif/`, covers folders and not a link. If a `.gitignore`
+  of the project still shows the link, put a folder there in its place.
+- **Git tracks the config or the ignore file, and it is missing from the
+  checkout.** A new one would show up as a change. The message gives two
+  commands: one brings back the file, and the other makes Git stop tracking it.
+  The second stages the removal, which reaches others once you commit it.
+
+On a file system without hard links, such as exFAT, a `lif init` that is
+killed can leave part of a file. Delete that file from `.lif/`, then run
+`lif init` again.
+
 Task commands create the database on first use and can upgrade its schema,
 even when you only ask to list tasks.
 
