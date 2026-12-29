@@ -1,0 +1,1 @@
+- Say that `.lif/` in the primary checkout holds a database that can hold tasks, before lif advises to move that folder out of the way for a board beside the Git directory. The message gives the command that keeps those tasks.

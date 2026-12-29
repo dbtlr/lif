@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { cp, mkdir, rename, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, rename, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import {
@@ -74,6 +74,21 @@ describe('a board below the top folder of a repository that has none', () => {
     );
     expect(mock.stderr.text).toContain(`move ${join(root, '.lif')} out of the way`);
     expect(mock.stderr.text).not.toContain('start another board');
+  });
+
+  test('says so too when lif cannot look at that database', async () => {
+    const { inner, root } = await boardBelowRepository();
+    await runLif(root, ['init', '--prefix', 'top']);
+    await rename(join(root, '.lif', 'config.yaml'), join(root, 'config-aside.yaml'));
+    const database = join(root, '.lif', 'lif.db');
+    await writeFile(database, '');
+    const closed = await linkIntoClosedFolder(database);
+
+    const mock = await runLif(inner, ['list']);
+    await chmod(closed, 0o700);
+
+    expect(mock.stderr.text).toContain(`a database at ${database}, which can hold tasks`);
+    expect(mock.stderr.text).toContain(`run \`lif init\` in ${root}`);
   });
 
   test('does not stop lif init in the top folder, which starts another board', async () => {
@@ -198,6 +213,95 @@ const besideGit = async () => {
   );
   return { cwd: primary, primary };
 };
+
+/** Moves the database into a folder that lif cannot enter, and links to it. Answers the folder. */
+const linkIntoClosedFolder = async (database: string): Promise<string> => {
+  const closed = join(await temporaryDirectory(), 'closed');
+  await mkdir(closed);
+  await rename(database, join(closed, 'lif.db'));
+  await symlink(join(closed, 'lif.db'), database);
+  await chmod(closed, 0o000);
+  return closed;
+};
+
+/** A database with a task in the primary checkout, whose config is beside the git directory. */
+const withDatabase = async () => {
+  const { gitDirectory, primary } = await separateGitDirectory();
+  const outside = await temporaryDirectory();
+  await runLif(outside, ['init', '--prefix', 'app']);
+  await runLif(outside, ['add', 'In the checkout']);
+  await rename(join(outside, '.lif'), join(primary, '.lif'));
+  const other = join(dirname(gitDirectory), '.lif');
+  await mkdir(other);
+  await rename(join(primary, '.lif', 'config.yaml'), join(other, 'config.yaml'));
+  await runGit(primary, 'config', 'core.worktree', primary);
+  return { other, primary };
+};
+
+describe('a board beside the git directory, with a database in the primary checkout', () => {
+  test.each([['list'], ['init'], ['doctor']])(
+    'stops lif %s, says that the folder can hold tasks, and changes nothing',
+    async (command) => {
+      const { other, primary } = await withDatabase();
+      const before = await snapshot(dirname(primary));
+
+      const mock = await runLif(primary, [command]);
+
+      const database = join(primary, '.lif', 'lif.db');
+
+      expect(mock.exitCode).toBe(1);
+      expect(mock.stderr.text).toContain(`a database at ${database}, which can hold tasks`);
+      expect(mock.stderr.text).toContain(
+        `To use the board at ${other} instead, first move ${join(primary, '.lif')} out of the way, which sets those tasks aside.`,
+      );
+      expect(await snapshot(dirname(primary))).toEqual(before);
+    },
+  );
+
+  test('keeps its tasks when the first command that lif gives is run', async () => {
+    const { primary } = await withDatabase();
+
+    const stopped = await runLif(primary, ['list']);
+    await runPrinted(primary, stopped.stderr.text, 'mv');
+
+    expect(await titles(primary)).toEqual(['In the checkout']);
+  });
+
+  test('names the database of the other board too, which that command sets aside', async () => {
+    const { other, primary } = await withDatabase();
+    const outside = await temporaryDirectory();
+    await runLif(outside, ['init', '--prefix', 'two']);
+    await runLif(outside, ['add', 'In the other folder']);
+    await rename(join(outside, '.lif', 'lif.db'), join(other, 'lif.db'));
+
+    const mock = await runLif(primary, ['list']);
+
+    expect(mock.stderr.text).toContain(
+      `The board at ${other} has a database of its own, which can hold other tasks, and this sets those aside.`,
+    );
+  });
+
+  test('is named when lif cannot look at it', async () => {
+    const { primary } = await withDatabase();
+    const database = join(primary, '.lif', 'lif.db');
+    const closed = await linkIntoClosedFolder(database);
+
+    const mock = await runLif(primary, ['list']);
+    await chmod(closed, 0o700);
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stderr.text).toContain(`a database at ${database}, which can hold tasks`);
+  });
+
+  test('is only told to go first when the folder has no database', async () => {
+    const { cwd, primary } = await besideGit();
+
+    const mock = await runLif(cwd, ['list']);
+
+    expect(mock.stderr.text).toContain(`First move ${join(primary, '.lif')} out of the way. Then`);
+    expect(mock.stderr.text).not.toContain('which can hold tasks');
+  });
+});
 
 describe('a log left alone in the primary checkout, with another board in the repository', () => {
   test.each([
