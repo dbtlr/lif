@@ -1,1 +1,0 @@
-- Refuse a group ID whose number is too large in `lif direction`, such as `g99999999999999999999999`. It replaced the project's direction with that text.

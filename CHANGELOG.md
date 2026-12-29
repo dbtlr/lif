@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.1.1 - 2026-12-29
+
+### Fixes
+
+- Stop `lif init` when Git tracks the board's config or ignore file and it is missing from the checkout. A new one would have shown up as a change. The message says how to bring the file back or stop tracking it.
+- Report a symbolic link at `.lif` that Git can see, in `lif init` and `lif doctor`, with the rule that hides it.
+- Clear `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR`, and `GIT_CONFIG` in the Git commands that lif prints, when any of them is set, so they act on the repository that lif names.
+
+- Fix `lif init` on a file system without hard links, such as exFAT, where it stopped with only "Something went wrong."
+- Name the file and the system's error code when `lif init` cannot write a file of the board.
+
+- Refuse a group ID whose number is too large in `lif direction`, such as `g99999999999999999999999`. It replaced the project's direction with that text.
+
+- Stop when `.lif/lif.db` is missing, its log still holds something, and there is no database under the shared Git directory. lif started a new, empty database there, and `lif doctor` found nothing to fix.
+- Fix every task command and `lif doctor` failing after a relocation was killed and the database under the shared Git directory was then moved away. lif passes over the emptied `.lif/lif.db`, and `lif init` no longer relocates it.
+- Report a database of one byte as damaged, and keep its log. lif took it for a new database, and the log was deleted.
+
 ## v0.1.0 - 2026-12-29
 
 ### Features
