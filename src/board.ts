@@ -8,6 +8,7 @@ import { canBeFile, codeOf, isDirectory, isFile, isSame, isSymbolicLink, isTaken
 import { findGit } from './git-program';
 import { GIT_POINTERS, gitCommand, refuseSplitBoard } from './refusals';
 import { isRetired, loneLog } from './task-count';
+import type { LoneLog } from './task-count';
 
 const BOARD_DIRECTORY = '.lif';
 export const CONFIG_FILE = 'config.yaml';
@@ -75,6 +76,8 @@ export type FoundBoard = Board & {
    * there and holds something. It is set only while there is no database where it belongs.
    */
   readonly logAlone?: true;
+  /** Such a log in the board directory, while there is a database where it belongs. */
+  readonly logPassedOver?: LoneLog;
   readonly checkoutFault?: CheckoutFault;
   /**
    * A board that lif does not use. One `below` the top folder, at or above the working directory,
@@ -389,13 +392,14 @@ export const resolveBoard = async (host: BoardHost): Promise<FoundBoard> => {
   const beside = join(directory, DATABASE_FILE);
   const databaseHome = found ? join(found.gitDirectory, 'lif', DATABASE_FILE) : beside;
   const isHome = found !== undefined && (await isFile(databaseHome));
-  const besideAlone = !isHome && (await loneLog(beside)) !== undefined;
-  const logAlone = besideAlone || (!isHome && (await loneLog(databaseHome)) !== undefined);
+  const besideAlone = await loneLog(beside);
+  const logAlone =
+    !isHome && (besideAlone !== undefined || (await loneLog(databaseHome)) !== undefined);
   // The database is taken to be where its log is, so that every command stops for it.
   const leftBehind =
     found !== undefined &&
     !isHome &&
-    (besideAlone || ((await canBeFile(beside)) && !(await isRetired(host, beside))));
+    (besideAlone !== undefined || ((await canBeFile(beside)) && !(await isRetired(host, beside))));
   const database = leftBehind ? beside : databaseHome;
   const configured = await isFile(join(directory, CONFIG_FILE));
   const hiddenBoard =
@@ -411,6 +415,7 @@ export const resolveBoard = async (host: BoardHost): Promise<FoundBoard> => {
     directory,
     exists: await isDirectory(directory),
     ...(logAlone ? { logAlone } : {}),
+    ...(isHome && besideAlone !== undefined ? { logPassedOver: besideAlone } : {}),
     ...(found?.fault === undefined ? {} : { checkoutFault: found.fault }),
     ...(hiddenBoard === undefined ? {} : { hiddenBoard }),
     ...(passedOver === undefined ? {} : { passedOver }),

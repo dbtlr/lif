@@ -23,7 +23,7 @@ import type { Board, FoundBoard } from './board';
 import { readConfig } from './config';
 import { canBeFile, NO_LINKS } from './files';
 import { MIGRATIONS, RELOCATED_VERSION } from './migrations';
-import { linkCheckout, sentence } from './refusals';
+import { linkCheckout, LIST, sentence } from './refusals';
 import { loneLog } from './task-count';
 import type { LoneLog } from './task-count';
 
@@ -87,8 +87,6 @@ const RESTORE = 'Then restore the database from a copy, or without one, lif star
  */
 const setAside = (path: string): string =>
   `first move every file in that folder whose name starts with ${escapeControlCharacters(basename(path))} elsewhere. ${RESTORE}`;
-
-const LIST = new Intl.ListFormat('en');
 
 /** The failure for a missing database whose log is still there. */
 const missingDatabase = (path: string, { database, files, log }: LoneLog): DatabaseError => {

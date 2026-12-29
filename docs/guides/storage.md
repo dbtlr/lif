@@ -126,21 +126,33 @@ new board: on a file system with hard links, lif gives a new database its name
 only when it is complete. Task commands and `lif doctor` say so and change
 nothing, and `lif init` does not relocate such a database.
 
-lif also stops when `lif.db` is missing and its log is still there and holds
-something. Task commands, `lif init`, and `lif doctor` say so and change
-nothing. This covers the shared Git directory, and `.lif/` while there is no
-database under the shared Git directory. If you move or delete a `lif.db`,
-take the files beside it along.
-
-If you keep the database elsewhere and `lif.db` is a symbolic link to it, its
-log is beside the file that the link leads to. When that file is missing and
-the log holds something, lif stops in the same way and names both. Put the
-file back, or move the log elsewhere.
-
 A relocation that was killed can leave a `lif.db` in `.lif/` that it had
 already emptied. While the folder is in its Git repository, lif does not use
 that file, so you can leave it there. If you take the folder out of Git, move
 every file in `.lif/` whose name starts with `lif.db` elsewhere.
+
+## A log without its database
+
+`lif.db-wal` is the log of a database. It can hold the only copy of recent
+tasks, so lif stops when `lif.db` is missing and its log is still there and
+holds something. Task commands and `lif init` say so and change nothing, and
+`lif doctor` lists it as a problem. This covers `.lif/` and the shared Git
+directory. If you move or delete a `lif.db`, take the files beside it along.
+
+- **If you moved the database and have not used lif since,** put it back beside
+  its log.
+- **If there is a database under the shared Git directory too,** the message
+  names both. Move that database back only if it is the one that you moved
+  from beside the log, and you have not used lif since. The message gives the
+  command, or says what to move when a path has characters that a message
+  cannot show. A database that `lif init` put there is a copy, and the log
+  does not belong to it.
+- **Otherwise,** move the log elsewhere and keep it. Do not put it beside a
+  database that was used since, because it can damage that one.
+
+If you keep the database elsewhere and `lif.db` is a symbolic link to it, its
+log is beside the file that the link leads to. When that file is missing and
+the log holds something, lif stops in the same way and names both.
 
 ## A board has two databases
 
