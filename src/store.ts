@@ -24,6 +24,7 @@ import { readConfig } from './config';
 import { canBeFile, NO_LINKS } from './files';
 import { MIGRATIONS, RELOCATED_VERSION } from './migrations';
 import { linkCheckout, sentence } from './refusals';
+import { isLogAlone } from './task-count';
 
 /** How long a writer waits for another one before it gives up. */
 const BUSY_TIMEOUT_MS = 5000;
@@ -227,20 +228,18 @@ const sizeOf = async (path: string): Promise<number | undefined> => {
 /**
  * Fails when the database is an empty file, or is missing beside a log that holds something. It is
  * asked before SQLite opens the file, because SQLite deletes the log beside an empty database, which
- * can hold the only copy of recent tasks. Where the file system has hard links, lif itself never
- * leaves an empty one: see `publishNew`.
+ * can hold the only copy of recent tasks, and takes a file of one byte for an empty one. Where the
+ * file system has hard links, lif itself never leaves an empty one: see `publishNew`.
  */
-const requireContent = async (path: string): Promise<void> => {
+export const requireContent = async (path: string): Promise<void> => {
   const size = await sizeOf(path);
   if (size === 0) {
     throw damaged(path, 'it is empty');
   }
-  if (size !== undefined) {
-    return;
+  if (size === 1) {
+    throw damaged(path, 'it holds only one byte');
   }
-  const logs = await Promise.all(['-wal', '-journal'].map((suffix) => sizeOf(`${path}${suffix}`)));
-  // Asked last, because another process can have made the database since.
-  if (logs.some((logged) => logged !== undefined && logged > 0) && !(await canBeFile(path))) {
+  if (size === undefined && (await isLogAlone(path))) {
     throw new DatabaseError(
       `The database at ${escapeControlCharacters(path)} is missing, but its log is still there, which can hold recent tasks.`,
       `If you moved the database, put it back. Otherwise, ${setAside(path)}`,
@@ -547,13 +546,18 @@ export const relocateDatabase = async ({
     database.run('PRAGMA locking_mode = EXCLUSIVE');
     // Rewriting the version takes the lock, which this mode then keeps.
     const held = database;
-    write(held, () => {
+    const version = write(held, () => {
       const row = held.query<{ user_version: number }, []>('PRAGMA user_version').get();
       held.run(`PRAGMA user_version = ${row?.user_version ?? 0}`);
+      return row?.user_version;
     });
     // Another run may have relocated it while this one waited for the lock.
     if (await exists(to)) {
       return 'already-relocated';
+    }
+    // It was retired since the board was found, and a copy would carry the mark along.
+    if (version === RELOCATED_VERSION) {
+      throw relocatedMeanwhile(from);
     }
     if (!(await copyTo(database, to))) {
       return 'already-relocated';

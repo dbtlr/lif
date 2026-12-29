@@ -7,6 +7,7 @@ import type { Host } from '@loomcli/core';
 import { canBeFile, codeOf, isDirectory, isFile, isSame, isSymbolicLink, isTaken } from './files';
 import { findGit } from './git-program';
 import { GIT_POINTERS, gitCommand, refuseSplitBoard } from './refusals';
+import { isLogAlone, isRetired } from './task-count';
 
 const BOARD_DIRECTORY = '.lif';
 export const CONFIG_FILE = 'config.yaml';
@@ -69,6 +70,11 @@ export type CheckoutFault =
 export type FoundBoard = Board & {
   /** Whether the board directory holds a config. */
   readonly configured: boolean;
+  /**
+   * `database` is missing from the board directory, but its log is still there and holds something.
+   * It is set only while there is no database where it belongs.
+   */
+  readonly logAlone?: true;
   readonly checkoutFault?: CheckoutFault;
   /**
    * A board that lif does not use. One `below` the top folder, at or above the working directory,
@@ -295,8 +301,13 @@ const repository = async (host: BoardHost): Promise<Repository | undefined> => {
 };
 
 /** Whether `directory` holds a config or a database, and is not only an empty board directory. */
-const holdsBoard = async (directory: string): Promise<boolean> =>
-  (await isFile(join(directory, CONFIG_FILE))) || (await isFile(join(directory, DATABASE_FILE)));
+const holdsBoard = async (host: BoardHost, directory: string): Promise<boolean> => {
+  if (await isFile(join(directory, CONFIG_FILE))) {
+    return true;
+  }
+  const database = join(directory, DATABASE_FILE);
+  return (await isFile(database)) && !(await isRetired(host, database));
+};
 
 /**
  * The nearest board directory from `start` up to `top` that is not `used`, the one lif uses. The top
@@ -304,6 +315,7 @@ const holdsBoard = async (directory: string): Promise<boolean> =>
  * files into a new worktree can put a copy there.
  */
 const hiddenBoardIn = async (
+  host: BoardHost,
   start: string,
   top: string,
   used: string,
@@ -312,10 +324,10 @@ const hiddenBoardIn = async (
     return undefined;
   }
   const directory = join(start, BOARD_DIRECTORY);
-  if ((await holdsBoard(directory)) && !(await isSame(directory, used))) {
+  if ((await holdsBoard(host, directory)) && !(await isSame(directory, used))) {
     return directory;
   }
-  return hiddenBoardIn(dirname(start), top, used);
+  return hiddenBoardIn(host, dirname(start), top, used);
 };
 
 /** The board directory beside the git directory, when it holds a config and is not `used`. */
@@ -334,13 +346,14 @@ const boardBesideGit = async (gitDirectory: string, used: string): Promise<strin
 
 /** The board that would be passed over by using the one at `used`. See `FoundBoard`. */
 const hiddenBoardFrom = async (
-  cwd: string,
+  host: BoardHost,
   { gitDirectory, top }: Repository,
   used: string,
   configured: boolean,
 ): Promise<FoundBoard['hiddenBoard']> => {
+  const { cwd } = host;
   const below =
-    top !== undefined && isInside(cwd, top) ? await hiddenBoardIn(cwd, top, used) : undefined;
+    top !== undefined && isInside(cwd, top) ? await hiddenBoardIn(host, cwd, top, used) : undefined;
   if (below !== undefined) {
     return { directory: below, place: 'below' };
   }
@@ -375,12 +388,17 @@ export const resolveBoard = async (host: BoardHost): Promise<FoundBoard> => {
   // primary checkout.
   const beside = join(directory, DATABASE_FILE);
   const databaseHome = found ? join(found.gitDirectory, 'lif', DATABASE_FILE) : beside;
+  const isHome = found !== undefined && (await isFile(databaseHome));
+  const logAlone = !isHome && (await isLogAlone(beside));
+  // The database is taken to be where its log is, so that every command stops for it.
   const leftBehind =
-    found !== undefined && !(await isFile(databaseHome)) && (await canBeFile(beside));
+    found !== undefined &&
+    !isHome &&
+    (logAlone || ((await canBeFile(beside)) && !(await isRetired(host, beside))));
   const database = leftBehind ? beside : databaseHome;
   const configured = await isFile(join(directory, CONFIG_FILE));
   const hiddenBoard =
-    found === undefined ? undefined : await hiddenBoardFrom(host.cwd, found, directory, configured);
+    found === undefined ? undefined : await hiddenBoardFrom(host, found, directory, configured);
   const passedOver =
     found === undefined || leftBehind
       ? undefined
@@ -391,6 +409,7 @@ export const resolveBoard = async (host: BoardHost): Promise<FoundBoard> => {
     databaseHome,
     directory,
     exists: await isDirectory(directory),
+    ...(logAlone ? { logAlone } : {}),
     ...(found?.fault === undefined ? {} : { checkoutFault: found.fault }),
     ...(hiddenBoard === undefined ? {} : { hiddenBoard }),
     ...(passedOver === undefined ? {} : { passedOver }),

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { cp, mkdir, rename, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import {
   boardBelowRepository,
@@ -8,6 +8,7 @@ import {
   runGit,
   runLif,
   runPrinted,
+  separateGitDirectory,
   snapshot,
   temporaryDirectory,
 } from './testing';
@@ -171,4 +172,58 @@ test('a board above a repository is not looked for', async () => {
   const mock = await runLif(repository, ['list']);
 
   expect(mock.stderr.text).toContain('No board here');
+});
+
+/** Below the top folder of a repository without a board. */
+const below = async () => {
+  const { inner, root } = await boardBelowRepository();
+  await mkdir(join(root, '.lif'));
+  return { cwd: inner, primary: root };
+};
+/** Below the top folder of a repository that has its own config. */
+const belowConfigured = async () => {
+  const { inner, root } = await boardBelowRepository();
+  await runLif(root, ['init', '--prefix', 'top']);
+  return { cwd: inner, primary: root };
+};
+/** Beside a separate git directory, where a linked worktree once made it. */
+const besideGit = async () => {
+  const { gitDirectory, primary } = await separateGitDirectory();
+  await runGit(primary, 'config', 'core.worktree', primary);
+  await runLif(primary, ['init', '--prefix', 'app']);
+  await mkdir(join(dirname(gitDirectory), '.lif'));
+  await rename(
+    join(primary, '.lif', 'config.yaml'),
+    join(dirname(gitDirectory), '.lif', 'config.yaml'),
+  );
+  return { cwd: primary, primary };
+};
+
+describe('a log left alone in the primary checkout, with another board in the repository', () => {
+  test.each([
+    ['below it', 'list', below],
+    ['below it', 'init', below],
+    ['below it', 'doctor', below],
+    ['below it, and its own config', 'list', belowConfigured],
+    ['below it, and its own config', 'init', belowConfigured],
+    ['below it, and its own config', 'doctor', belowConfigured],
+    ['beside the git directory', 'list', besideGit],
+    ['beside the git directory', 'init', besideGit],
+    ['beside the git directory', 'doctor', besideGit],
+  ])('%s, is the first thing that lif %s names', async (_, command, layout) => {
+    const { cwd, primary } = await layout();
+    const database = join(primary, '.lif', 'lif.db');
+    await writeFile(`${database}-wal`, 'recent tasks');
+    const before = await snapshot(primary);
+
+    const mock = await runLif(cwd, [command]);
+    const said = mock.stdout.text + mock.stderr.text;
+
+    expect(mock.exitCode).toBe(1);
+    expect(said).toContain(`The database at ${database} is missing, but its log is still there`);
+    // No advice sets the folder aside.
+    expect(said).not.toContain('mv ');
+    expect(said).not.toContain('out of the way');
+    expect(await snapshot(primary)).toEqual(before);
+  });
 });
