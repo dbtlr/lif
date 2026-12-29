@@ -7,6 +7,8 @@ import { MIGRATIONS } from './migrations';
 import {
   age,
   editConfig,
+  ignoreBoardLink,
+  pointingGitAt,
   runGit,
   runLif,
   runPrinted,
@@ -615,11 +617,15 @@ describe('problems', () => {
   });
 
   test('give a command that works in a sparse checkout', async () => {
-    const { home, primary } = await clean();
+    const { directory, home, primary } = await clean();
+    const config = await readFile(join(directory, 'config.yaml'), 'utf8');
     await runGit(primary, 'add', '-f', '.lif/config.yaml');
     await runGit(primary, 'commit', '-q', '-m', 'track');
     await runGit(primary, 'sparse-checkout', 'set', 'src');
-    await lif(primary, home, ['init', '--prefix', 'app']);
+    // Git removed the whole folder, with the files in it that it ignores.
+    await mkdir(directory);
+    await writeFile(join(directory, '.gitignore'), '*\n');
+    await writeFile(join(directory, 'config.yaml'), config);
 
     const finding = only((await report(primary, home)).problems);
     await runPrinted(primary, finding.fix, 'git -C ');
@@ -634,7 +640,8 @@ describe('problems', () => {
     await mkdir(join(root, 'docs'));
     await writeFile(join(root, 'docs', 'readme.md'), 'readme');
     await symlink('docs', join(root, '.lif'));
-    await runGit(root, 'add', '.');
+    await ignoreBoardLink(root);
+    await runGit(root, 'add', '-f', '.lif', 'docs');
     await runGit(root, 'commit', '-q', '-m', 'docs and link');
     await lif(root, home, ['init', '--prefix', 'app']);
     await runGit(root, 'add', '-f', 'docs/config.yaml');
@@ -703,6 +710,7 @@ describe('problems', () => {
     await mkdir(join(root, 'docs'));
     await writeFile(join(root, 'docs', 'config.yaml'), "the project's own");
     await symlink(':docs', join(root, '.lif'));
+    await ignoreBoardLink(root);
     await lif(root, home, ['init', '--prefix', 'app']);
     await runGit(root, '--literal-pathspecs', 'add', '-f', 'docs/config.yaml', ':docs/config.yaml');
 
@@ -726,6 +734,47 @@ describe('problems', () => {
     await writeFile(join(directory, '.gitignore'), '*\n!config.yaml\n*\n');
 
     expect(await report(primary, home)).toMatchObject(nothing);
+  });
+
+  test('say that git can see a link at .lif, before and after it is staged', async () => {
+    const { directory, home, linked, primary } = await clean();
+    await rename(directory, join(primary, '..', 'elsewhere'));
+    await symlink('../elsewhere', directory);
+
+    const seen = only((await report(linked, home)).problems);
+
+    expect(seen.code).toBe('visible-to-git');
+    expect(seen.message).toStartWith(`Git can see ${directory}, which is a symbolic link,`);
+    expect(seen.fix).toContain(
+      `Add a line that holds only /.lif to ${join(primary, '.git', 'info', 'exclude')}.`,
+    );
+
+    await runGit(primary, 'add', '.');
+    const staged = await report(linked, home);
+
+    expect(codes(staged).problems).toEqual(['visible-to-git', 'tracked-by-git']);
+
+    await runPrinted(linked, staged.problems[1]?.fix ?? '', 'git -C ');
+
+    expect(codes(await report(linked, home)).problems).toEqual(['visible-to-git']);
+
+    await ignoreBoardLink(primary);
+
+    expect(await report(linked, home)).toMatchObject(nothing);
+  });
+
+  test('give a command that acts here in a shell that points git elsewhere', async () => {
+    const { home, primary } = await clean();
+    const other = await clean();
+    await runGit(primary, 'add', '-f', '.lif/config.yaml');
+    await runGit(other.primary, 'add', '-f', '.lif/config.yaml');
+    const env = pointingGitAt(other.primary);
+
+    const finding = only((await report(primary, home, { env: { ...env, HOME: home } })).problems);
+    await runPrinted(primary, finding.fix, 'env ', env);
+
+    expect(await runGit(primary, 'ls-files')).toBe('');
+    expect(await runGit(other.primary, 'ls-files')).toBe('.lif/config.yaml\n');
   });
 
   test('say that git tracks files of the board, and the command keeps them', async () => {

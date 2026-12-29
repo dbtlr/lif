@@ -21,7 +21,7 @@ import type { PromptContext } from '@loomcli/prompts';
 import { KEEP_MARKER, requireBoard } from './board';
 import type { Board, FoundBoard } from './board';
 import { readConfig } from './config';
-import { canBeFile } from './files';
+import { canBeFile, NO_LINKS } from './files';
 import { MIGRATIONS, RELOCATED_VERSION } from './migrations';
 import { linkCheckout, sentence } from './refusals';
 
@@ -277,9 +277,6 @@ const prepare = async (database: Database): Promise<void> => {
   database.run('PRAGMA foreign_keys = ON');
   migrate(database);
 };
-
-/** Codes of a file system that has no hard links. */
-const NO_LINKS = new Set(['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EPERM']);
 
 /**
  * Makes a new database whole under another name, and then gives it the name `path`, so that no other

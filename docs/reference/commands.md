@@ -18,7 +18,9 @@ With `--no-input` or no terminal, it uses that default.
 If `.lif/.gitignore` is already a regular file, lif keeps it. When there is
 no config yet and those rules would let Git see the board, `lif init` stops
 in a Git repository and names the line to add. Outside Git, it creates the
-board and warns. See [storage](../guides/storage.md) for the details.
+board and warns. In a Git repository with no config yet, `lif init` also stops
+when `.lif` is a symbolic link that Git can see, or when Git tracks the config
+or the ignore file and it is missing. See [storage](../guides/storage.md) for the details.
 
 With a [separate Git directory](../guides/storage.md#separate-git-directories),
 `lif init` can stop before it creates anything and name the Git setting that
@@ -397,7 +399,7 @@ Advice
 | `unknown-state` | A task is in a state the config does not define. |
 | `group-misfit` | A group's level or parent does not fit the config. |
 | `waits-on-dropped` | An unfinished task waits on a dropped task. |
-| `visible-to-git` | Git's ignore rules do not cover the board's files. |
+| `visible-to-git` | Git's ignore rules do not cover the board's files, or a symbolic link at `.lif`. |
 | `tracked-by-git` | Git already tracks files of the board. The fix keeps them on disk, and Git refuses it when it would drop a staged version that is nowhere else. |
 
 **Advice** is worth acting on, and nothing is broken without it.

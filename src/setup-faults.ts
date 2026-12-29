@@ -9,6 +9,7 @@ import {
   hiddenFromGit,
   ignoreFile,
   isIgnoreFileLink,
+  isLinkSeenByGit,
   setAsideIgnoreFiles,
   trackedByGit,
 } from './board';
@@ -19,8 +20,19 @@ import type { Finding } from './findings';
 import { HOOK_LIMIT, hookGuide } from './guide-text';
 import { hookStatus } from './hook-offer';
 import type { HookRow } from './hook-offer';
-import { commandOr, linkCheckout, sentence } from './refusals';
+import { commandOr, gitCommand, hideLink, linkCheckout, sentence } from './refusals';
 import { shellWord } from './shell';
+
+const visibleLink = async (host: BoardHost, board: FoundBoard): Promise<Finding[]> =>
+  (await isLinkSeenByGit(host, board))
+    ? [
+        {
+          code: 'visible-to-git',
+          fix: shown(hideLink(board)),
+          message: `Git can see ${shown(board.directory)}, which is a symbolic link, because its ignore rules do not cover the link.`,
+        },
+      ]
+    : [];
 
 const visibleToGit = async (host: BoardHost, board: FoundBoard): Promise<Finding[]> => {
   // The name the config is first written under, which the rules must cover too.
@@ -54,11 +66,14 @@ const tracked = async (host: BoardHost, board: FoundBoard): Promise<Finding[]> =
   // Without `-f`, git keeps a staged version that is nowhere else, and says so. `--sparse` covers a
   // sparse checkout that leaves the board directory out. `--literal-pathspecs` keeps git from reading
   // a folder's name as a pattern, and so from untracking another file.
-  const command = `git -C ${shellWord(checkout)}${repository} --literal-pathspecs rm -r --cached --sparse -- ${roots.map(shellWord).join(' ')}`;
+  const command = gitCommand(
+    host,
+    `-C ${shellWord(checkout)}${repository} --literal-pathspecs rm -r --cached --sparse -- ${roots.map(shellWord).join(' ')}`,
+  );
   const advice = commandOr(
     [checkout, gitDirectory, ...roots],
     command,
-    `in ${shown(checkout)}, run \`git --literal-pathspecs rm -r --cached --sparse\` on the board directory`,
+    `in ${shown(checkout)}, run \`${gitCommand(host, '--literal-pathspecs rm -r --cached --sparse')}\` on the board directory`,
   );
   return [
     {
@@ -71,6 +86,7 @@ const tracked = async (host: BoardHost, board: FoundBoard): Promise<Finding[]> =
 
 /** The faults of what git can see of the board. Outside git there is none. */
 export const gitFaults = async (host: BoardHost, board: FoundBoard): Promise<Finding[]> => [
+  ...(await visibleLink(host, board)),
   ...(await visibleToGit(host, board)),
   ...(await tracked(host, board)),
 ];

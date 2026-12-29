@@ -1,16 +1,18 @@
-import { link, lstat, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { link, lstat, mkdir, readFile, rename, rm, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
 import { Command, escapeControlCharacters, FatalError } from '@loomcli/core';
 import { text } from '@loomcli/prompts';
 
-import { hiddenFromGit, IGNORE_ALL, resolveBoard } from './board';
-import type { Board, BoardHost } from './board';
+import { hiddenFromGit, IGNORE_ALL, isLinkSeenByGit, missingTracked, resolveBoard } from './board';
+import type { Board, BoardHost, FoundBoard } from './board';
 import { defaultConfig } from './config';
 import { codeOf, isSymbolicLink } from './files';
 import { offerHook } from './hook-offer';
 import { prefixFrom, validPrefix } from './prefix';
-import { refuseSplitBoard } from './refusals';
+import { publish, temporaryFor, writing } from './publish';
+import { commandOr, gitCommand, hideLink, refuseSplitBoard } from './refusals';
+import { shellWord } from './shell';
 import { offerRelocation, shownPath } from './store';
 import type { BoardContext } from './store';
 
@@ -28,60 +30,36 @@ const exists = async (path: string): Promise<boolean> => {
   }
 };
 
-const temporaryFor = (file: string): string => `${file}.${crypto.randomUUID()}`;
-
-/**
- * Creates `file` whole or not at all, by way of the file `temporary` beside it. Answers `false` when
- * it is already there.
- */
-const publish = async (
-  file: string,
-  content: string,
-  temporary = temporaryFor(file),
-): Promise<boolean> => {
-  try {
-    await writeFile(temporary, content);
-    await link(temporary, file);
-    return true;
-  } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'EEXIST') {
-      return false;
-    }
-    throw error;
-  } finally {
-    await rm(temporary, { force: true });
-  }
-};
-
 /**
  * Removes the symbolic link seen at `file`, and never the file it names. The entry is set aside
  * before it is looked at again, so a regular file saved over the link in between is put back.
  */
-export const removeLink = async (file: string): Promise<void> => {
-  const aside = temporaryFor(file);
-  try {
-    await rename(file, aside);
-  } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
-      return;
-    }
-    throw error;
-  }
-  if (!(await isSymbolicLink(aside))) {
+export const removeLink = (file: string): Promise<void> =>
+  writing(file, async () => {
+    const aside = temporaryFor(file);
     try {
-      // Unlike a rename, a link never replaces what is there.
-      await link(aside, file);
+      await rename(file, aside);
     } catch (error) {
-      throw new FatalError(
-        escapeControlCharacters(
-          `lif stopped, because ${file} changed while lif was reading it. The file that was there is kept at ${aside}.`,
-        ),
-        { cause: error },
-      );
+      if (codeOf(error) === 'ENOENT') {
+        return;
+      }
+      throw error;
     }
-  }
-  await rm(aside);
-};
+    if (!(await isSymbolicLink(aside))) {
+      try {
+        // Unlike a rename, a link never replaces what is there.
+        await link(aside, file);
+      } catch (error) {
+        throw new FatalError(
+          escapeControlCharacters(
+            `lif stopped, because ${file} changed while lif was reading it. The file that was there is kept at ${aside}.`,
+          ),
+          { cause: error },
+        );
+      }
+    }
+    await rm(aside);
+  });
 
 /** Whether an ignore file ignores everything beside it, with no later rule that takes some back. */
 const ignoresAll = (content: string): boolean => {
@@ -140,6 +118,36 @@ const settleIgnoreFile = async (
   }
 };
 
+/** Stops when git would see a new board whatever its ignore file says. */
+const refuseSeenBoard = async (host: BoardHost, board: FoundBoard): Promise<void> => {
+  if (await isLinkSeenByGit(host, board)) {
+    throw new BoardNotIgnoredError(
+      escapeControlCharacters(
+        `lif stopped, because ${board.directory} is a symbolic link that git can see, and an ignore file inside the folder cannot hide the link. Nothing was changed. ${hideLink(board)} Then run \`lif init\` again.`,
+      ),
+    );
+  }
+  const missing = await missingTracked(host, board);
+  if (missing === undefined) {
+    return;
+  }
+  const { checkout, files } = missing;
+  const advice = (args: string) =>
+    commandOr(
+      [checkout, ...files],
+      gitCommand(
+        host,
+        `-C ${shellWord(checkout)} --literal-pathspecs ${args} -- ${files.map(shellWord).join(' ')}`,
+      ),
+      `in ${checkout}, run \`${gitCommand(host, `--literal-pathspecs ${args}`)}\` on ${files.join(' and ')}`,
+    );
+  throw new BoardNotIgnoredError(
+    escapeControlCharacters(
+      `lif stopped, because git tracks ${files.join(' and ')}, missing from ${checkout}, and would show what lif writes there as a change. Nothing was changed. To bring back what git tracks, ${advice('-c index.sparse=false restore --ignore-skip-worktree-bits')}. To start without it, ${advice('rm --cached --sparse')}. Then run \`lif init\` again.`,
+    ),
+  );
+};
+
 /** Offers to relocate a left-behind database, and says what became of it. */
 const relocate = async (board: Board, context: BoardContext): Promise<void> => {
   const outcome = await offerRelocation(board, context);
@@ -171,6 +179,7 @@ export const init = new Command('init', { description: 'Create the board for thi
         : relocate(board, context));
       return;
     }
+    await refuseSeenBoard(host, board);
     const offered = prefixFrom(basename(dirname(board.directory)));
     const prefix =
       options.prefix ??
@@ -190,7 +199,7 @@ export const init = new Command('init', { description: 'Create the board for thi
     const temporary = temporaryFor(config);
     await settleIgnoreFile(board, temporary, context);
     // Another `init` may have published the config since the check above.
-    const created = await publish(config, defaultConfig(prefix), temporary);
+    const created = await publish(config, defaultConfig(prefix), { temporary });
     await out.print(
       created ? `Created the board's config at ${shownPath(config, context)}` : alreadyExists,
     );

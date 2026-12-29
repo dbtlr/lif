@@ -1,0 +1,2 @@
+- Fix `lif init` on a file system without hard links, such as exFAT, where it stopped with only "Something went wrong."
+- Name the file and the system's error code when `lif init` cannot write a file of the board.

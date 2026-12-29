@@ -1,4 +1,5 @@
 import {
+  appendFile,
   mkdir,
   mkdtemp,
   readdir,
@@ -42,8 +43,12 @@ const git = async ({
       GIT_CEILING_DIRECTORIES: host.tmpdir,
       GIT_COMMITTER_EMAIL: 't@example.com',
       GIT_COMMITTER_NAME: 't',
+      // Without this, a commit can leave maintenance running, which changes files that a test reads.
+      GIT_CONFIG_COUNT: '1',
       GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_CONFIG_KEY_0: 'maintenance.auto',
       GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_VALUE_0: 'false',
       PATH: host.env.PATH,
     },
   }).exited;
@@ -159,18 +164,36 @@ export const runLif = async (
 
 /**
  * Runs the command that a message gives between backquotes and that starts with `start`, and fails
- * the test when the command fails.
+ * the test when the command fails. `env` is added to the environment of this process.
  */
-export const runPrinted = async (cwd: string, message: string, start: string): Promise<void> => {
+export const runPrinted = async (
+  cwd: string,
+  message: string,
+  start: string,
+  env: Readonly<Record<string, string>> = {},
+): Promise<void> => {
   const command = message.split('`').find((part) => part.startsWith(start));
   if (command === undefined) {
     throw new Error(`No command starts with ${start} in: ${message}`);
   }
-  const ran = Bun.spawn(['/bin/sh', '-c', command], { cwd });
+  const ran = Bun.spawn(['/bin/sh', '-c', command], { cwd, env: { ...host.env, ...env } });
   if ((await ran.exited) !== 0) {
     throw new Error(`The command failed: ${command}`);
   }
 };
+
+/** Keeps a symbolic link at `.lif` in `checkout` out of git, with the rule that lif advises. */
+export const ignoreBoardLink = (checkout: string): Promise<void> =>
+  appendFile(join(checkout, '.git', 'info', 'exclude'), '/.lif\n');
+
+/** The variables with which a shell points git at the repository in `checkout`. */
+export const pointingGitAt = (checkout: string) => ({
+  GIT_COMMON_DIR: join(checkout, '.git'),
+  GIT_CONFIG: join(checkout, '.git', 'config'),
+  GIT_DIR: join(checkout, '.git'),
+  GIT_INDEX_FILE: join(checkout, '.git', 'index'),
+  GIT_WORK_TREE: checkout,
+});
 
 /** A repository with a linked worktree and a board whose ID prefix is `lif`. */
 export const boardWithWorktree = async () => {

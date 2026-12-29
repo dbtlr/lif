@@ -4,9 +4,9 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { escapeControlCharacters, FatalError } from '@loomcli/core';
 import type { Host } from '@loomcli/core';
 
-import { canBeFile, isDirectory, isFile, isSame, isSymbolicLink } from './files';
+import { canBeFile, codeOf, isDirectory, isFile, isSame, isSymbolicLink, isTaken } from './files';
 import { findGit } from './git-program';
-import { refuseSplitBoard } from './refusals';
+import { GIT_POINTERS, gitCommand, refuseSplitBoard } from './refusals';
 
 const BOARD_DIRECTORY = '.lif';
 export const CONFIG_FILE = 'config.yaml';
@@ -120,11 +120,7 @@ const git = async (host: BoardHost, args: readonly string[], directory = host.cw
     // git's messages in the words read below.
     env: {
       ...env,
-      GIT_COMMON_DIR: undefined,
-      GIT_CONFIG: undefined,
-      GIT_DIR: undefined,
-      GIT_INDEX_FILE: undefined,
-      GIT_WORK_TREE: undefined,
+      ...Object.fromEntries(GIT_POINTERS.map((name) => [name, undefined])),
       LC_ALL: 'C',
     },
   }).exited;
@@ -223,7 +219,7 @@ const listedCheckout = async (
   }
   if (resolve(path) === gitDirectory) {
     throw new FatalError(
-      `${noCheckout} If it has one, run \`git config${option} core.worktree "$(pwd)"\` in the top folder of that checkout, then run the command again.`,
+      `${noCheckout} If it has one, run \`${gitCommand(host, `config${option} core.worktree "$(pwd)"`)}\` in the top folder of that checkout, then run the command again.`,
     );
   }
   return resolve(path);
@@ -446,13 +442,28 @@ type GitView = {
   readonly isOutside: boolean;
 };
 
-/** How git sees the board directory, which must exist, or `undefined` outside git. */
+/** Codes of a path that leads nowhere, or nowhere that lif may look. */
+const UNRESOLVED = new Set(['ENOENT', 'ELOOP', 'ENOTDIR', 'EACCES', 'EPERM']);
+
+/** The real path of the board directory, or its place in `checkout` when it leads nowhere. */
+const realDirectory = async (directory: string, checkout: string): Promise<string> => {
+  try {
+    return await realpath(directory);
+  } catch (error) {
+    if (UNRESOLVED.has(codeOf(error))) {
+      return join(checkout, BOARD_DIRECTORY);
+    }
+    throw error;
+  }
+};
+
+/** How git sees the board directory, or `undefined` outside git. */
 const gitView = async ({ databaseHome, directory }: Board): Promise<GitView | undefined> => {
   if (dirname(databaseHome) === directory) {
     return undefined;
   }
   const checkout = await realpath(dirname(directory));
-  const inside = relative(checkout, await realpath(directory));
+  const inside = relative(checkout, await realDirectory(directory, checkout));
   const steps = inside.split(sep);
   return {
     checkout,
@@ -463,11 +474,58 @@ const gitView = async ({ databaseHome, directory }: Board): Promise<GitView | un
 };
 
 /**
+ * Whether git and the disk mean the same path. Git on macOS stores a name in its composed Unicode form,
+ * whatever form the disk has.
+ */
+const isSameName = (one: string, other: string): boolean => one.normalize() === other.normalize();
+
+/** Runs `git` on the primary checkout, because git run in it may find another repository, or none. */
+const gitOn = (host: BoardHost, { checkout, gitDirectory }: GitView, args: readonly string[]) =>
+  git(host, ['--git-dir', gitDirectory, '--work-tree', checkout, ...args], checkout);
+
+/**
+ * The files that git tracks at or below `places`, which are paths from the top of the checkout. The
+ * `./` keeps git from reading a name that starts with a colon as pathspec magic.
+ */
+const trackedAt = async (
+  host: BoardHost,
+  view: GitView,
+  places: readonly string[],
+): Promise<string[]> => {
+  const paths = places.map((place) => `./${place}`);
+  const answer = await gitOn(host, view, ['ls-files', '-z', '--', ...paths]);
+  if (answer.code !== 0) {
+    throw gitFailure(answer.stderr);
+  }
+  return answer.stdout.split('\0').filter(Boolean);
+};
+
+/** How many of `paths`, from the top of the checkout, git's ignore rules cover. */
+const countIgnored = async (
+  host: BoardHost,
+  view: GitView,
+  paths: readonly string[],
+): Promise<number> => {
+  // `--no-index` asks about the rules alone.
+  const checked = await gitOn(host, view, [
+    'check-ignore',
+    '--no-index',
+    '--',
+    ...paths.map((path) => `./${path}`),
+  ]);
+  // 1 means that no path is ignored.
+  if (checked.code > 1) {
+    throw gitFailure(checked.stderr);
+  }
+  return checked.stdout.split('\n').filter(Boolean).length;
+};
+
+/**
  * Whether `file`, which git tracks at or below the folder that a linked board directory leads to, is
  * the board's. That folder can hold files of the project too.
  */
 const isBoardFile = async ({ checkout, inside }: GitView, file: string): Promise<boolean> => {
-  if (join(dirname(file)) !== join(inside)) {
+  if (!isSameName(join(dirname(file)), join(inside))) {
     return false;
   }
   const name = basename(file);
@@ -496,22 +554,7 @@ export const trackedByGit = async (host: BoardHost, board: Board): Promise<Track
   const places = [...new Set([BOARD_DIRECTORY, ...(isOutside ? [] : [inside])])];
   const listed = await Promise.all(
     places.map(async (place) => {
-      // The `./` keeps git from reading a name that starts with a colon as pathspec magic.
-      const args = [
-        '--git-dir',
-        gitDirectory,
-        '--work-tree',
-        checkout,
-        'ls-files',
-        '-z',
-        '--',
-        `./${place}`,
-      ];
-      const answer = await git(host, args, checkout);
-      if (answer.code !== 0) {
-        throw gitFailure(answer.stderr);
-      }
-      const files = answer.stdout.split('\0').filter(Boolean);
+      const files = await trackedAt(host, view, [place]);
       if (place === BOARD_DIRECTORY) {
         return { files, roots: files.length > 0 ? [place] : [] };
       }
@@ -544,30 +587,44 @@ export const hiddenFromGit = async (
   if (view === undefined) {
     return undefined;
   }
-  const { checkout, gitDirectory, inside, isOutside } = view;
+  const { inside, isOutside } = view;
   if (isOutside) {
     return true;
   }
-  // The `./` keeps git from reading a name that starts with a colon as pathspec magic.
-  const paths = [...BOARD_FILES, temporaryConfig].map((name) => `./${join(inside, name)}`);
-  // Both options, because git run in the checkout may find another repository, or none.
-  // `--no-index` asks about the rules alone.
-  const args = [
-    '--git-dir',
-    gitDirectory,
-    '--work-tree',
-    checkout,
-    'check-ignore',
-    '--no-index',
-    '--',
-    ...paths,
-  ];
-  const checked = await git(host, args, checkout);
-  // 1 means that no path is ignored.
-  if (checked.code > 1) {
-    throw gitFailure(checked.stderr);
+  const paths = [...BOARD_FILES, temporaryConfig].map((name) => join(inside, name));
+  return (await countIgnored(host, view, paths)) === paths.length;
+};
+
+/**
+ * Whether the board directory is a symbolic link that git's ignore rules do not cover. The ignore file
+ * inside the folder it leads to has no say over the link.
+ */
+export const isLinkSeenByGit = async (host: BoardHost, board: Board): Promise<boolean> => {
+  if (!(await isSymbolicLink(board.directory))) {
+    return false;
   }
-  return checked.stdout.split('\n').filter(Boolean).length === paths.length;
+  const view = await gitView(board);
+  return view !== undefined && (await countIgnored(host, view, [BOARD_DIRECTORY])) === 0;
+};
+
+/** The files that `lif init` creates and git tracks, where they are missing from the checkout. */
+export const missingTracked = async (
+  host: BoardHost,
+  board: Board,
+): Promise<Pick<Tracked, 'checkout' | 'files'> | undefined> => {
+  const view = await gitView(board);
+  if (view === undefined || view.isOutside) {
+    return undefined;
+  }
+  const { checkout, inside } = view;
+  const names = [CONFIG_FILE, IGNORE_FILE].map((name) => join(inside, name));
+  const tracked = await trackedAt(host, view, names);
+  const taken = await Promise.all(names.map((file) => isTaken(join(checkout, file))));
+  // By name, because git reads a folder's name as a pattern, which can match other files.
+  const files = names
+    .filter((_, index) => taken[index] === false)
+    .flatMap((name) => tracked.find((file) => isSameName(file, name)) ?? []);
+  return files.length === 0 ? undefined : { checkout, files };
 };
 
 /** The board, for a command that cannot work without one. */
