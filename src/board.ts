@@ -7,7 +7,7 @@ import type { Host } from '@loomcli/core';
 import { canBeFile, codeOf, isDirectory, isFile, isSame, isSymbolicLink, isTaken } from './files';
 import { findGit } from './git-program';
 import { GIT_POINTERS, gitCommand, refuseSplitBoard } from './refusals';
-import { isLogAlone, isRetired } from './task-count';
+import { isRetired, loneLog } from './task-count';
 
 const BOARD_DIRECTORY = '.lif';
 export const CONFIG_FILE = 'config.yaml';
@@ -71,8 +71,8 @@ export type FoundBoard = Board & {
   /** Whether the board directory holds a config. */
   readonly configured: boolean;
   /**
-   * `database` is missing from the board directory, but its log is still there and holds something.
-   * It is set only while there is no database where it belongs.
+   * A database is missing from the board directory, or from where it belongs, but its log is still
+   * there and holds something. It is set only while there is no database where it belongs.
    */
   readonly logAlone?: true;
   readonly checkoutFault?: CheckoutFault;
@@ -389,12 +389,13 @@ export const resolveBoard = async (host: BoardHost): Promise<FoundBoard> => {
   const beside = join(directory, DATABASE_FILE);
   const databaseHome = found ? join(found.gitDirectory, 'lif', DATABASE_FILE) : beside;
   const isHome = found !== undefined && (await isFile(databaseHome));
-  const logAlone = !isHome && (await isLogAlone(beside));
+  const besideAlone = !isHome && (await loneLog(beside)) !== undefined;
+  const logAlone = besideAlone || (!isHome && (await loneLog(databaseHome)) !== undefined);
   // The database is taken to be where its log is, so that every command stops for it.
   const leftBehind =
     found !== undefined &&
     !isHome &&
-    (logAlone || ((await canBeFile(beside)) && !(await isRetired(host, beside))));
+    (besideAlone || ((await canBeFile(beside)) && !(await isRetired(host, beside))));
   const database = leftBehind ? beside : databaseHome;
   const configured = await isFile(join(directory, CONFIG_FILE));
   const hiddenBoard =

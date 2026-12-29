@@ -127,11 +127,15 @@ only when it is complete. Task commands and `lif doctor` say so and change
 nothing, and `lif init` does not relocate such a database.
 
 lif also stops when `lif.db` is missing and its log is still there and holds
-something. Task commands and `lif doctor` say so and change nothing. This
-covers the shared Git directory, and `.lif/` while there is no database under
-the shared Git directory. `lif init` stops for a log alone in `.lif/`, and does
-not relocate a database to a place where a log is alone. If you move or delete
-a `lif.db`, take the files beside it along.
+something. Task commands, `lif init`, and `lif doctor` say so and change
+nothing. This covers the shared Git directory, and `.lif/` while there is no
+database under the shared Git directory. If you move or delete a `lif.db`,
+take the files beside it along.
+
+If you keep the database elsewhere and `lif.db` is a symbolic link to it, its
+log is beside the file that the link leads to. When that file is missing and
+the log holds something, lif stops in the same way and names both. Put the
+file back, or move the log elsewhere.
 
 A relocation that was killed can leave a `lif.db` in `.lif/` that it had
 already emptied. While the folder is in its Git repository, lif does not use

@@ -1,0 +1,2 @@
+- Stop when `lif.db` is a symbolic link whose target is missing, and the log beside that target still holds something. `lif list` showed an empty board and wiped the log, which can hold the only copy of recent tasks.
+- Stop `lif init` when the database under the shared Git directory is missing and its log is still there. It said that nothing changed, or made a config.

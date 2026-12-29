@@ -24,7 +24,8 @@ import { readConfig } from './config';
 import { canBeFile, NO_LINKS } from './files';
 import { MIGRATIONS, RELOCATED_VERSION } from './migrations';
 import { linkCheckout, sentence } from './refusals';
-import { isLogAlone } from './task-count';
+import { loneLog } from './task-count';
+import type { LoneLog } from './task-count';
 
 /** How long a writer waits for another one before it gives up. */
 const BUSY_TIMEOUT_MS = 5000;
@@ -78,12 +79,33 @@ const isDamage = (error: unknown): error is SQLiteError =>
   (/^SQLITE_(?:CORRUPT|NOTADB)/.test(error.code ?? '') ||
     /^no such (?:table|column)/.test(error.message));
 
+const RESTORE = 'Then restore the database from a copy, or without one, lif starts an empty one.';
+
 /**
  * How to go on without what is there. Everything is moved first, because SQLite would write the log
  * of the old database into a copy put beside it.
  */
 const setAside = (path: string): string =>
-  `first move every file in that folder whose name starts with ${escapeControlCharacters(basename(path))} elsewhere. Then restore the database from a copy, or without one, lif starts an empty one.`;
+  `first move every file in that folder whose name starts with ${escapeControlCharacters(basename(path))} elsewhere. ${RESTORE}`;
+
+const LIST = new Intl.ListFormat('en');
+
+/** The failure for a missing database whose log is still there. */
+const missingDatabase = (path: string, { database, files, log }: LoneLog): DatabaseError => {
+  const [named, target, left] = [path, database, log].map(escapeControlCharacters);
+  if (path === database) {
+    return new DatabaseError(
+      `The database at ${named} is missing, but its log is still there, which can hold recent tasks.`,
+      `If you moved the database, put it back. Otherwise, ${setAside(path)}`,
+    );
+  }
+  // By their names, because a person chose that folder, and another project can have a database there.
+  const each = LIST.format(files.map(escapeControlCharacters));
+  return new DatabaseError(
+    `The database at ${named} is a link to ${target}, which is missing. Its log is still there, at ${left}, and can hold recent tasks.`,
+    `If you moved the database, put it back. Otherwise, first move ${each} elsewhere. ${RESTORE}`,
+  );
+};
 
 /** The failure for a database that is no lif database, or no longer a whole one. */
 const damaged = (path: string, detail: string, options?: ErrorOptions): DatabaseError =>
@@ -239,11 +261,9 @@ export const requireContent = async (path: string): Promise<void> => {
   if (size === 1) {
     throw damaged(path, 'it holds only one byte');
   }
-  if (size === undefined && (await isLogAlone(path))) {
-    throw new DatabaseError(
-      `The database at ${escapeControlCharacters(path)} is missing, but its log is still there, which can hold recent tasks.`,
-      `If you moved the database, put it back. Otherwise, ${setAside(path)}`,
-    );
+  const alone = size === undefined ? await loneLog(path) : undefined;
+  if (alone !== undefined) {
+    throw missingDatabase(path, alone);
   }
 };
 
@@ -251,7 +271,7 @@ export const requireContent = async (path: string): Promise<void> => {
  * Asks `requireContent` about the board's database, and about the place where it belongs when it is
  * left behind, where only the log of another database can be.
  */
-const requireBoardContent = async ({ database, databaseHome }: Board): Promise<void> => {
+export const requireBoardContent = async ({ database, databaseHome }: Board): Promise<void> => {
   await requireContent(database);
   if (database !== databaseHome) {
     await requireContent(databaseHome);
