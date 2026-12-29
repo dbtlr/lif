@@ -7,7 +7,7 @@ import type { Database } from 'bun:sqlite';
 import { Command, FatalError } from '@loomcli/core';
 import type { View, ViewContext } from '@loomcli/core';
 
-import { configFile, requireBoard } from './board';
+import { configFile, requireBoard, resolveBoard } from './board';
 import type { BoardHost, FoundBoard } from './board';
 import { groupFaults, taskFaults } from './board-faults';
 import { ConfigError, readConfig } from './config';
@@ -64,13 +64,20 @@ const unreadable = async ({ cause, file }: ConfigError): Promise<Finding> => {
     : { code, fix: 'Run `lif init` to create it.', message: `There is no config at ${path}.` };
 };
 
-/** The board, also when it has two databases. That stops every other command, and is a finding here. */
+/**
+ * The board, also when it has two databases, or only the log of one. Either stops every other command,
+ * and is a finding here.
+ */
 const checkedBoard = async (
   host: BoardHost,
 ): Promise<{ readonly board: FoundBoard; readonly problems: readonly Finding[] }> => {
   try {
     return { board: await requireBoard(host), problems: [] };
   } catch (error) {
+    if (error instanceof DatabaseError) {
+      // `checkedDatabase` finds the same.
+      return { board: await resolveBoard(host), problems: [] };
+    }
     if (!(error instanceof TwoDatabasesError)) {
       throw error;
     }
@@ -166,8 +173,10 @@ export const doctor = new Command('doctor', {
       ],
       problems: [
         ...boardProblems,
-        ...configProblems,
-        ...databaseProblems,
+        // `lif init`, the advice on a missing config, stops while a log is alone.
+        ...(board.logAlone
+          ? [...databaseProblems, ...configProblems]
+          : [...configProblems, ...databaseProblems]),
         ...(await gitFaults(host, board)),
       ],
     };

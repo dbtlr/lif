@@ -7,7 +7,9 @@ import {
   mkdir,
   readdir,
   readFile,
+  rename,
   rm,
+  stat,
   symlink,
   writeFile,
 } from 'node:fs/promises';
@@ -31,6 +33,7 @@ import {
   boardWithWorktree,
   mockIn,
   onTerminal,
+  runGit,
   runLif,
   snapshot,
   temporaryDirectory,
@@ -1009,5 +1012,319 @@ describe('a second database, in the board directory', () => {
 
     expect(mock.exitCode).toBe(1);
     expect(mock.stderr.text).toContain(`${paths.from} holds 1 task.`);
+  });
+});
+
+/** Runs `script` in a process of its own, outside every checkout, which must end by killing itself. */
+const runKilled = async (cwd: string, script: string): Promise<void> => {
+  const ran = Bun.spawn([process.execPath, '--no-env-file', '-e', script], {
+    cwd,
+    stderr: 'inherit',
+  });
+  await ran.exited;
+  if (ran.signalCode !== 'SIGKILL') {
+    throw new Error('The process was not killed.');
+  }
+};
+
+/** Adds the task `title` to the database at `file` as a writer that is killed after its commit does. */
+const addAndDie = (file: string, title: string): Promise<void> =>
+  runKilled(
+    dirname(file),
+    `const { Database } = require('bun:sqlite');
+     const database = new Database(${JSON.stringify(file)});
+     database.run('PRAGMA wal_checkpoint(TRUNCATE)');
+     database
+       .query("INSERT INTO task (title, state, position, created_at) VALUES (?, 'todo', 9, '')")
+       .run(${JSON.stringify(title)});
+     process.kill(process.pid, 'SIGKILL');`,
+  );
+
+/**
+ * A board whose relocation was killed once the old database was retired: `before` it was closed, when
+ * the mark is in the log alone, or `after`, when it is in the file.
+ */
+const killedRelocation = async (when: 'before' | 'after') => {
+  const paths = await boardLeftBehind();
+  const board = {
+    database: paths.from,
+    databaseHome: paths.to,
+    directory: dirname(paths.from),
+    exists: true,
+  };
+  await runKilled(
+    paths.root,
+    `const { Database } = require('bun:sqlite');
+     const { relocateDatabase } = await import(${JSON.stringify(join(import.meta.dir, 'store.ts'))});
+     const close = Database.prototype.close;
+     Database.prototype.close = function () {
+       if (${when === 'after'}) close.call(this);
+       process.kill(process.pid, 'SIGKILL');
+     };
+     await relocateDatabase(${JSON.stringify(board)});`,
+  );
+  return paths;
+};
+
+/** A left-behind board whose database is gone, beside a log that holds the task `Logged`. */
+const loneLog = async () => {
+  const paths = await boardLeftBehind();
+  await addAndDie(paths.from, 'Logged');
+  const moved = join(paths.root, 'moved.db');
+  await rename(paths.from, moved);
+  return { ...paths, moved };
+};
+
+describe('a log left alone in the board directory', () => {
+  test.each([
+    ['list', {}],
+    ['list', onTerminal()],
+    ['add Second', {}],
+    ['guide', {}],
+    ['init', {}],
+    ['init', onTerminal()],
+  ])('stops lif %s, and no file changes', async (command, fields) => {
+    const { from, root } = await loneLog();
+    const before = await snapshot(root);
+
+    const mock = await runLif(root, command.split(' '), fields);
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stderr.text).toContain(`${from} is missing, but its log is still there`);
+    expect(mock.stderr.text).toContain('If you moved the database, put it back.');
+    expect(mock.stderr.text).not.toContain('elocate');
+    expect(await snapshot(root)).toEqual(before);
+  });
+
+  test('is a problem to lif doctor, which does not say that the database is there', async () => {
+    const { from, root } = await loneLog();
+    const before = await snapshot(root);
+
+    const mock = await runLif(root, ['doctor']);
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stdout.text).toContain(`${from} is missing, but its log is still there`);
+    expect(mock.stdout.text).not.toContain('still in');
+    expect(await snapshot(root)).toEqual(before);
+  });
+
+  test.each([
+    ['list', true],
+    ['add Second', true],
+    ['list', false],
+  ])('is what lif %s names when the config is gone too', async (command, inRepository) => {
+    const { from, root } = await loneLog();
+    await rm(join(root, '.lif', 'config.yaml'));
+    if (!inRepository) {
+      await rm(join(root, '.git'), { recursive: true });
+    }
+    const before = await snapshot(root);
+
+    const mock = await runLif(root, command.split(' '));
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stderr.text).toContain(`${from} is missing, but its log is still there`);
+    expect(mock.stderr.text).not.toContain('lif init');
+    expect(await snapshot(root)).toEqual(before);
+  });
+
+  test('comes before a missing config in lif doctor', async () => {
+    const { from, root } = await loneLog();
+    await rm(join(root, '.lif', 'config.yaml'));
+
+    const { stdout } = await runLif(root, ['doctor']);
+
+    const log = stdout.text.indexOf(`${from} is missing`);
+
+    expect(log).toBeGreaterThan(-1);
+    expect(stdout.text.indexOf('There is no config')).toBeGreaterThan(log);
+  });
+
+  test('without a config, is no board to the hook', async () => {
+    const { root } = await loneLog();
+    await rm(join(root, '.lif', 'config.yaml'));
+
+    const mock = await runLif(root, ['guide', '--hook']);
+
+    expect(mock.exitCode).toBe(0);
+    expect(mock.stdout.text).toBe('');
+  });
+
+  test('is told to a session by the hook', async () => {
+    const { from, root } = await loneLog();
+
+    const mock = await runLif(root, ['guide', '--hook']);
+
+    expect(mock.exitCode).toBe(0);
+    expect(mock.stdout.text).toContain(`${from} is missing, but its log is still there`);
+  });
+
+  test('keeps its task for the database that is put back', async () => {
+    const { from, moved, root } = await loneLog();
+    await runLif(root, ['list']);
+    await rename(moved, from);
+
+    expect(await titles(root)).toEqual(['Made outside git', 'Logged']);
+  });
+
+  test('is out of the way once it is moved, as lif says', async () => {
+    const { from, root } = await loneLog();
+    await Promise.all(['-wal', '-shm'].map((part) => rm(`${from}${part}`, { force: true })));
+
+    expect(await titles(root)).toEqual([]);
+  });
+
+  test.each([
+    ['in a repository', true],
+    ['outside git', false],
+  ])('stops lif init from making a config %s', async (_, inRepository) => {
+    const { from, root } = await loneLog();
+    await rm(join(root, '.lif', 'config.yaml'));
+    if (!inRepository) {
+      await rm(join(root, '.git'), { recursive: true });
+    }
+    const before = await snapshot(root);
+
+    const mock = await runLif(root, ['init']);
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stderr.text).toContain(`${from} is missing, but its log is still there`);
+    expect(await snapshot(root)).toEqual(before);
+  });
+
+  test('does not stop lif when it is empty', async () => {
+    const { from, root } = await boardLeftBehind();
+    await replaceDatabase(from, '');
+    await rename(from, `${from}-wal`);
+
+    expect(await titles(root)).toEqual([]);
+  });
+});
+
+describe('a relocation that was killed once the old database was retired', () => {
+  test.each(['before', 'after'] as const)(
+    'leaves the mark where the tests need it, %s the old database is closed',
+    async (when) => {
+      const { from } = await killedRelocation(when);
+      const header = await readFile(from);
+      const log = (await Bun.file(`${from}-wal`).exists())
+        ? await stat(`${from}-wal`)
+        : { size: 0 };
+
+      expect(header.readInt32BE(60) === 2_147_483_647).toBe(when === 'after');
+      expect(log.size > 0).toBe(when === 'before');
+    },
+  );
+
+  test.each(['before', 'after'] as const)(
+    'lets lif go on after the advice on a damaged database, killed %s the close',
+    async (when) => {
+      const { root, to } = await killedRelocation(when);
+      await replaceDatabase(to, 'not a database, '.repeat(100));
+      await age(to);
+
+      const damaged = await runLif(root, ['list']);
+
+      expect(damaged.stderr.text).toContain(`The database at ${to} is damaged`);
+
+      await rm(dirname(to), { recursive: true });
+      const listed = await runLif(root, ['list', '--format', 'json']);
+
+      expect(listed.stderr.text).toBe('');
+      expect(listed.stdout.text.trim()).toBe('[]');
+
+      await runLif(root, ['add', 'New']);
+
+      expect(await titles(root)).toEqual(['New']);
+    },
+  );
+
+  test.each(['before', 'after'] as const)(
+    'leaves nothing for lif init to relocate, killed %s the close',
+    async (when) => {
+      const { root, to } = await killedRelocation(when);
+      await rm(dirname(to), { recursive: true });
+
+      const mock = await runLif(root, ['init']);
+      const checked = await runLif(root, ['doctor']);
+
+      expect(mock.exitCode).toBe(0);
+      expect(mock.stdout.text).toContain('A board already exists');
+      expect(checked.stdout.text).not.toContain("The board's database is still in");
+      expect(await titles(root)).toEqual([]);
+    },
+  );
+
+  test.each(['before', 'after'] as const)(
+    'is not relocated by a run that found the board earlier, killed %s the close',
+    async (when) => {
+      const paths = await killedRelocation(when);
+      await rm(dirname(paths.to), { recursive: true });
+
+      await expect(relocateDatabase(leftBehind(paths))).rejects.toThrow(
+        'was relocated while this command ran',
+      );
+
+      expect(await databaseFiles(dirname(paths.to))).toEqual([]);
+    },
+  );
+});
+
+test('a retired database without a config, below the top folder, is no board', async () => {
+  const { root } = await killedRelocation('before');
+  const parent = await temporaryDirectory();
+  await runGit(parent, 'init', '-q');
+  await runLif(parent, ['init', '--prefix', 'top']);
+  const inner = join(parent, 'inner');
+  await mkdir(inner);
+  await rename(join(root, '.lif'), join(inner, '.lif'));
+  await rm(join(inner, '.lif', 'config.yaml'));
+
+  expect(await titles(inner)).toEqual([]);
+});
+
+describe('a database of one byte', () => {
+  test.each([['list'], ['init'], ['doctor']])(
+    'left behind stops lif %s, and its log stays',
+    async (command) => {
+      const { from, root } = await boardLeftBehind();
+      await addAndDie(from, 'Logged');
+      await writeFile(from, 'S');
+      const before = await snapshot(root);
+
+      const mock = await runLif(root, [command]);
+
+      expect(mock.exitCode).toBe(1);
+      expect(`${mock.stdout.text}${mock.stderr.text}`).toContain(
+        `The database at ${from} is damaged (it holds only one byte)`,
+      );
+      expect(await snapshot(root)).toEqual(before);
+    },
+  );
+
+  test('is damaged where it belongs, and its log stays', async () => {
+    const { primary } = await boardWithWorktree();
+    await runLif(primary, ['add', 'First']);
+    const file = join(primary, '.git', 'lif', 'lif.db');
+    await addAndDie(file, 'Logged');
+    await writeFile(file, 'S');
+    const before = await snapshot(dirname(file));
+
+    const mock = await runLif(primary, ['list']);
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stderr.text).toContain(`The database at ${file} is damaged`);
+    expect(await snapshot(dirname(file))).toEqual(before);
+  });
+
+  test('beside a log is not passed over for the database where it belongs', async () => {
+    const { from, root } = await bothDatabases();
+    await addAndDie(from, 'Logged');
+    await writeFile(from, 'S');
+
+    const mock = await runLif(root, ['list']);
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stderr.text).toContain(`cannot tell whether the one at ${from} holds anything`);
   });
 });

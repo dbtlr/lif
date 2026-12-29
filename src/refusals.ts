@@ -10,6 +10,7 @@ import { escapeControlCharacters, FatalError } from '@loomcli/core';
 import type { BoardHost, FoundBoard } from './board';
 import { isDirectory, isFile, isSymbolicLink, isTaken } from './files';
 import { shellWord } from './shell';
+import { requireContent } from './store';
 import { countTasks } from './task-count';
 import type { TaskCount } from './task-count';
 
@@ -331,7 +332,11 @@ export const refuseSplitBoard = async (
   board: FoundBoard,
   { creating }: { readonly creating: boolean },
 ): Promise<void> => {
-  // First, because the advice on a hidden board can move the board directory out of the way.
+  // First, because the advice on a hidden board can move the board directory out of the way, and the
+  // advice on a missing config is to run `lif init`, which makes none beside a log left alone.
+  if (board.logAlone) {
+    await requireContent(board.database);
+  }
   await refuseTwoDatabases(host, board);
   const { checkoutFault, configured, hiddenBoard } = board;
   if (configured) {

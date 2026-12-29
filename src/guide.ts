@@ -61,10 +61,10 @@ const isEmptyBoard = async ({ configured, database, directory }: FoundBoard): Pr
  * was left behind where it is, and never asks, warns, or relocates.
  */
 const foundGuide = async (host: BoardHost, board: FoundBoard): Promise<string | undefined> => {
-  await refuseSplitBoard(host, board, { creating: false });
-  if (!board.exists || (await isEmptyBoard(board))) {
+  if (board.hiddenBoard === undefined && (!board.exists || (await isEmptyBoard(board)))) {
     return undefined;
   }
+  await refuseSplitBoard(host, board, { creating: false });
   const config = await readConfig(board);
   const database = await openStore(board);
   try {

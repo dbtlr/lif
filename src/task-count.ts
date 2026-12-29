@@ -10,7 +10,7 @@ import { basename, join } from 'node:path';
 
 import type { Host } from '@loomcli/core';
 
-import { codeOf } from './files';
+import { canBeFile, codeOf } from './files';
 import { MIGRATIONS, RELOCATED_VERSION } from './migrations';
 
 /** What makes a database one that lif never passes over, as a condition in SQL: anything recorded. */
@@ -32,6 +32,8 @@ export type TaskCount =
       readonly isKept: boolean;
       /** An empty file, with no log beside it. It holds nothing, and is no whole database. */
       readonly isEmptyFile?: true;
+      /** A relocation emptied it and marked it as relocated, so it is no database any more. */
+      readonly isRetired?: true;
     }
   /** Why lif cannot tell, to follow "because", and what would let it, where something would. */
   | { readonly unknown: string; readonly remedy?: string };
@@ -111,7 +113,7 @@ const countIn = (database: Database): TaskCount => {
     const row = database.query<{ user_version: number }, []>('PRAGMA user_version').get();
     const version = row?.user_version ?? 0;
     if (version === RELOCATED_VERSION) {
-      return NONE;
+      return { ...NONE, isRetired: true };
     }
     if (version > MIGRATIONS.length) {
       return { remedy: 'upgrade lif', unknown: 'a newer lif wrote it' };
@@ -140,9 +142,13 @@ const tryCount = async (path: string, tmpdir: string): Promise<TaskCount | undef
   const before = await stateOf(path);
   const logs = await Promise.all(LOGS.map((log) => sizeOf(`${path}${log}`)));
   const hasLog = logs.some((size) => size > 0);
-  if ((await sizeOf(path)) === 0) {
-    // SQLite would find nothing in it, and the log beside it can still hold tasks.
+  const size = await sizeOf(path);
+  // SQLite would find nothing in either, and the log beside it can still hold tasks.
+  if (size === 0) {
     return hasLog ? { unknown: 'it is damaged (it is empty)' } : { ...NONE, isEmptyFile: true };
+  }
+  if (size === 1) {
+    return { unknown: 'it is damaged' };
   }
   if (!hasLog) {
     const copy = await openInMemory(path);
@@ -204,4 +210,29 @@ export const countTasks = async (
     }
     return count;
   }
+};
+
+/**
+ * Whether a relocation retired the database at `file`. One that was killed can leave the mark in the
+ * log alone, so the two are read together. Answers `false` when lif cannot tell.
+ */
+export const isRetired = async (host: Pick<Host, 'tmpdir'>, file: string): Promise<boolean> => {
+  const count = await countTasks(host, file);
+  return 'tasks' in count && count.isRetired === true;
+};
+
+/** Whether a log that holds something is beside the place of the database at `path`, which is gone. */
+export const isLogAlone = async (path: string): Promise<boolean> => {
+  const logs = await Promise.all(
+    LOGS.map(async (log) => {
+      try {
+        const found = await stat(`${path}${log}`);
+        return found.isFile() && found.size > 0;
+      } catch {
+        return false;
+      }
+    }),
+  );
+  // Asked last, because another process can have made the database since.
+  return logs.includes(true) && !(await canBeFile(path));
 };

@@ -121,15 +121,22 @@ config is a separate file and stays as it is.
 database, and SQLite would write it into the copy, which can damage it too.
 Keep the files that you moved. The log can hold the only copy of recent tasks.
 
-An empty `lif.db`, a file of zero bytes, is damaged too. It is not a new
-board: on a file system with hard links, lif gives a new database its name
-only when it is complete. lif also stops when `lif.db` is missing from the
-shared Git directory and its log is still there and holds something. In both
-cases task commands and `lif doctor` say so and change nothing, and `lif init`
-does not relocate such a database.
+An empty `lif.db`, a file of zero bytes or of one, is damaged too. It is not a
+new board: on a file system with hard links, lif gives a new database its name
+only when it is complete. Task commands and `lif doctor` say so and change
+nothing, and `lif init` does not relocate such a database.
 
-lif does not notice a log that is left alone in `.lif/`. If you move or delete
-a `lif.db` there, take the files beside it along.
+lif also stops when `lif.db` is missing and its log is still there and holds
+something. Task commands and `lif doctor` say so and change nothing. This
+covers the shared Git directory, and `.lif/` while there is no database under
+the shared Git directory. `lif init` stops for a log alone in `.lif/`, and does
+not relocate a database to a place where a log is alone. If you move or delete
+a `lif.db`, take the files beside it along.
+
+A relocation that was killed can leave a `lif.db` in `.lif/` that it had
+already emptied. While the folder is in its Git repository, lif does not use
+that file, so you can leave it there. If you take the folder out of Git, move
+every file in `.lif/` whose name starts with `lif.db` elsewhere.
 
 ## A board has two databases
 
