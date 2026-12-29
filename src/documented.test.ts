@@ -1,10 +1,14 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import Package from '../package.json';
 import { temporaryDirectory } from './testing';
 
 const ROOT = join(import.meta.dir, '..');
+
+/** A binary that is already built, which these tests then check in place of one they compile. */
+const BINARY = process.env.LIF_TEST_BINARY;
 
 /** Long enough to compile lif on a busy machine. */
 const COMPILE_TIMEOUT_MS = 60_000;
@@ -32,15 +36,14 @@ const shell = async (
   return { code, stderr, stdout };
 };
 
-/** Compiles lif, and answers its folder, an empty repository, and a home that has Claude Code. */
-const compiled = async () => {
-  const [bin, cwd, home] = await Promise.all([
-    temporaryDirectory(),
-    temporaryDirectory(),
-    temporaryDirectory(),
-  ]);
-  // Only lif runs in the home made here. The toolchain may need the real one to find its programs.
-  const build = Bun.spawn([process.execPath, 'run', 'compile', '--out', join(bin, 'lif')], {
+/** Puts lif at `file`: the binary under test when one is given, or else one compiled here. */
+const placeLif = async (file: string): Promise<void> => {
+  if (BINARY !== undefined) {
+    await copyFile(BINARY, file);
+    return;
+  }
+  // Only lif runs in the home made below. The toolchain may need the real one to find its programs.
+  const build = Bun.spawn([process.execPath, 'run', 'compile', '--out', file], {
     cwd: ROOT,
     stderr: 'pipe',
     stdout: 'ignore',
@@ -49,6 +52,16 @@ const compiled = async () => {
   if ((await build.exited) !== 0) {
     throw new Error(fault);
   }
+};
+
+/** Answers the folder of a compiled lif, an empty repository, and a home that has Claude Code. */
+const compiled = async () => {
+  const [bin, cwd, home] = await Promise.all([
+    temporaryDirectory(),
+    temporaryDirectory(),
+    temporaryDirectory(),
+  ]);
+  await placeLif(join(bin, 'lif'));
   const places = { bin, cwd, home };
   await shell('git init -q', places);
   await mkdir(join(home, '.claude'));
@@ -77,6 +90,7 @@ describe('the compiled lif', () => {
       expect(install).toContain('/install.sh | sh');
       expect(others).toEqual([]);
 
+      expect((await run('lif --version')).stdout).toBe(`lif v${Package.version}\n`);
       expect(await run(start)).toMatchObject({ code: 0 });
       expect(await run(work)).toMatchObject({ code: 0 });
 
