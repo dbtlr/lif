@@ -1,4 +1,4 @@
-import { link, lstat, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { link, lstat, mkdir, readFile, rename, rm, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
 import { Command, escapeControlCharacters, FatalError } from '@loomcli/core';
@@ -10,6 +10,7 @@ import { defaultConfig } from './config';
 import { codeOf, isSymbolicLink } from './files';
 import { offerHook } from './hook-offer';
 import { prefixFrom, validPrefix } from './prefix';
+import { publish, temporaryFor, writing } from './publish';
 import { refuseSplitBoard } from './refusals';
 import { offerRelocation, shownPath } from './store';
 import type { BoardContext } from './store';
@@ -28,60 +29,36 @@ const exists = async (path: string): Promise<boolean> => {
   }
 };
 
-const temporaryFor = (file: string): string => `${file}.${crypto.randomUUID()}`;
-
-/**
- * Creates `file` whole or not at all, by way of the file `temporary` beside it. Answers `false` when
- * it is already there.
- */
-const publish = async (
-  file: string,
-  content: string,
-  temporary = temporaryFor(file),
-): Promise<boolean> => {
-  try {
-    await writeFile(temporary, content);
-    await link(temporary, file);
-    return true;
-  } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'EEXIST') {
-      return false;
-    }
-    throw error;
-  } finally {
-    await rm(temporary, { force: true });
-  }
-};
-
 /**
  * Removes the symbolic link seen at `file`, and never the file it names. The entry is set aside
  * before it is looked at again, so a regular file saved over the link in between is put back.
  */
-export const removeLink = async (file: string): Promise<void> => {
-  const aside = temporaryFor(file);
-  try {
-    await rename(file, aside);
-  } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
-      return;
-    }
-    throw error;
-  }
-  if (!(await isSymbolicLink(aside))) {
+export const removeLink = (file: string): Promise<void> =>
+  writing(file, async () => {
+    const aside = temporaryFor(file);
     try {
-      // Unlike a rename, a link never replaces what is there.
-      await link(aside, file);
+      await rename(file, aside);
     } catch (error) {
-      throw new FatalError(
-        escapeControlCharacters(
-          `lif stopped, because ${file} changed while lif was reading it. The file that was there is kept at ${aside}.`,
-        ),
-        { cause: error },
-      );
+      if (codeOf(error) === 'ENOENT') {
+        return;
+      }
+      throw error;
     }
-  }
-  await rm(aside);
-};
+    if (!(await isSymbolicLink(aside))) {
+      try {
+        // Unlike a rename, a link never replaces what is there.
+        await link(aside, file);
+      } catch (error) {
+        throw new FatalError(
+          escapeControlCharacters(
+            `lif stopped, because ${file} changed while lif was reading it. The file that was there is kept at ${aside}.`,
+          ),
+          { cause: error },
+        );
+      }
+    }
+    await rm(aside);
+  });
 
 /** Whether an ignore file ignores everything beside it, with no later rule that takes some back. */
 const ignoresAll = (content: string): boolean => {
@@ -190,7 +167,7 @@ export const init = new Command('init', { description: 'Create the board for thi
     const temporary = temporaryFor(config);
     await settleIgnoreFile(board, temporary, context);
     // Another `init` may have published the config since the check above.
-    const created = await publish(config, defaultConfig(prefix), temporary);
+    const created = await publish(config, defaultConfig(prefix), { temporary });
     await out.print(
       created ? `Created the board's config at ${shownPath(config, context)}` : alreadyExists,
     );

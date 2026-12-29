@@ -122,6 +122,45 @@ describe('lif init after one that failed partway', () => {
   });
 });
 
+describe('lif init where the board directory cannot be written', () => {
+  // Without permission to search it, the temporary file cannot even be looked for.
+  test.each([
+    ['written', 0o500],
+    ['searched', 0o000],
+  ])('names the file and the code when it cannot be %s', async (_, mode) => {
+    const { primary } = await repositoryWithWorktree();
+    const directory = join(primary, '.lif');
+    await mkdir(directory);
+    await chmod(directory, mode);
+
+    const mock = await init(primary);
+    await chmod(directory, 0o700);
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stderr.text).toStartWith(
+      `lif could not write ${join(directory, '.gitignore')} (EACCES).`,
+    );
+    expect(await readdir(directory)).toEqual([]);
+  });
+
+  test('names a link that it cannot replace', async () => {
+    const { primary } = await repositoryWithWorktree();
+    const directory = join(primary, '.lif');
+    await mkdir(directory);
+    await symlink('/loom-test/nowhere', join(directory, '.gitignore'));
+    await chmod(directory, 0o500);
+
+    const mock = await init(primary);
+    await chmod(directory, 0o700);
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stderr.text).toStartWith(
+      `lif could not write ${join(directory, '.gitignore')} (EACCES).`,
+    );
+    expect(await readdir(directory)).toEqual(['.gitignore']);
+  });
+});
+
 describe('lif init where .lif/.gitignore is a symbolic link', () => {
   test('replaces the link and leaves the file it names untouched', async () => {
     const directory = await temporaryDirectory();

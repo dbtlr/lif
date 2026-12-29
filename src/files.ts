@@ -5,6 +5,9 @@ import { dirname } from 'node:path';
 export const codeOf = (error: unknown): string =>
   error instanceof Error && 'code' in error ? String(error.code) : 'unknown error';
 
+/** Codes of a file system that has no hard links. */
+export const NO_LINKS: ReadonlySet<string> = new Set(['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EPERM']);
+
 export const isDirectory = async (path: string): Promise<boolean> => {
   try {
     const found = await stat(path);
