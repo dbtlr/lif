@@ -19,7 +19,7 @@ import { shown } from './findings';
 import type { Finding } from './findings';
 import { listGroups } from './groups';
 import { buildOutline } from './outline';
-import { HiddenRecordsError, LogWithoutDatabaseError, TwoDatabasesError } from './refusals';
+import { HiddenRecordsError, TwoDatabasesError } from './refusals';
 import {
   gitFaults,
   hookAdvice,
@@ -64,27 +64,31 @@ const unreadable = async ({ cause, file }: ConfigError): Promise<Finding> => {
     : { code, fix: 'Run `lif init` to create it.', message: `There is no config at ${path}.` };
 };
 
-/**
- * The board, also when it has two databases, or a log without its database. Either stops every other
- * command, and is a finding here.
- */
-const checkedBoard = async (
-  host: BoardHost,
-): Promise<{ readonly board: FoundBoard; readonly problems: readonly Finding[] }> => {
+type CheckedBoard = {
+  readonly board: FoundBoard;
+  /** Whether the database stays closed, because the advice moves its files and opening it makes more. */
+  readonly isClosed: boolean;
+  readonly problems: readonly Finding[];
+};
+
+/** The board, also when lif stops because going on would hide what is recorded, which is a finding here. */
+const checkedBoard = async (host: BoardHost): Promise<CheckedBoard> => {
   try {
-    return { board: await requireBoard(host), problems: [] };
+    return { board: await requireBoard(host), isClosed: false, problems: [] };
   } catch (error) {
     if (error instanceof DatabaseError) {
       // `checkedDatabase` finds the same.
-      return { board: await resolveBoard(host), problems: [] };
+      return { board: await resolveBoard(host), isClosed: false, problems: [] };
     }
     if (!(error instanceof HiddenRecordsError)) {
       throw error;
     }
-    const { board, problem, remedy } = error;
-    const { code } =
-      error instanceof TwoDatabasesError ? TwoDatabasesError : LogWithoutDatabaseError;
-    return { board, problems: [{ code, fix: remedy, message: problem }] };
+    const { board, finding, problem, remedy } = error;
+    return {
+      board,
+      isClosed: !(error instanceof TwoDatabasesError),
+      problems: [{ code: finding, fix: remedy, message: problem }],
+    };
   }
 };
 
@@ -129,10 +133,6 @@ const contentsOf = (database: Database, board: FoundBoard, config: Config | unde
 };
 
 const checkedDatabase = async (board: FoundBoard, config: Config | undefined) => {
-  // The advice can be to move this database back, so it stays closed: opening it leaves files there.
-  if (board.logPassedOver !== undefined) {
-    return { direction: null, problems: [] };
-  }
   try {
     const contents = await inspectDatabase(board, (database) =>
       contentsOf(database, board, config),
@@ -165,9 +165,11 @@ export const doctor = new Command('doctor', {
   .result<Report>({ views: { text: reportView } })
   .action(async (context) => {
     const { host, out } = context;
-    const { board, problems: boardProblems } = await checkedBoard(host);
+    const { board, isClosed, problems: boardProblems } = await checkedBoard(host);
     const { config, problems: configProblems } = await checkedConfig(board);
-    const { direction, problems: databaseProblems } = await checkedDatabase(board, config);
+    const { direction, problems: databaseProblems } = isClosed
+      ? { direction: null, problems: [] }
+      : await checkedDatabase(board, config);
     const { approval, states } = await hookAdvice(context);
     const report = {
       advice: [

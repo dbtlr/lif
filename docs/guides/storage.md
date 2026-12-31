@@ -128,8 +128,8 @@ nothing, and `lif init` does not relocate such a database.
 
 A relocation that was killed can leave a `lif.db` in `.lif/` that it had
 already emptied. While the folder is in its Git repository, lif does not use
-that file, so you can leave it there. If you take the folder out of Git, move
-every file in `.lif/` whose name starts with `lif.db` elsewhere.
+that file, so you can leave it there. In any other place, see
+[An emptied database](#an-emptied-database).
 
 ## A log without its database
 
@@ -153,6 +153,28 @@ directory. If you move or delete a `lif.db`, take the files beside it along.
 If you keep the database elsewhere and `lif.db` is a symbolic link to it, its
 log is beside the file that the link leads to. When that file is missing and
 the log holds something, lif stops in the same way and names both.
+
+## An emptied database
+
+A relocation copies the tasks to another database, then empties the old one
+and marks it. When such a file is the one that lif would use, task commands
+and `lif init` stop and change nothing, and `lif doctor` lists it as a
+problem. An empty board there would hide that your tasks are somewhere else.
+
+- **Outside Git,** the folder probably lost its `.git`, which holds the
+  database with your tasks at `lif/lif.db`. If you moved the `.git`, put it
+  back.
+- **In a repository,** an earlier Git directory can hold your tasks. If you
+  moved it, put it back.
+- **Otherwise,** move `lif.db`, and every file beside it whose name starts with
+  `lif.db`, to another folder. Then put the database that has your tasks, or a
+  copy of it, where `lif.db` was. Bring its log too, if it has one, as
+  `lif.db-wal`: it can hold the only copy of recent tasks. Without a database,
+  lif starts an empty one.
+
+When there is also a database in `.lif/` that holds something, or that lif
+cannot read, the message names it and gives the command that sets the emptied
+one aside.
 
 ## A board has two databases
 

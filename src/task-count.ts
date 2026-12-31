@@ -212,11 +212,44 @@ export const countTasks = async (
   }
 };
 
+/** The mark of a relocation as SQLite writes it, and where a database holds it. */
+const MARK = Buffer.alloc(4);
+MARK.writeInt32BE(RELOCATED_VERSION);
+const MARK_AT = 60;
+
+/**
+ * Whether the mark of a relocation can be on the database at `file`: in its header, or anywhere in a
+ * log. It opens nothing, so it is cheap enough to ask before every command.
+ */
+const canBeMarked = async (file: string): Promise<boolean> => {
+  try {
+    const path = await realpath(file);
+    const header = await Bun.file(path)
+      .slice(MARK_AT, MARK_AT + MARK.length)
+      .bytes();
+    if (MARK.equals(header)) {
+      return true;
+    }
+    const logs = await Promise.all(
+      LOGS.map(async (log) => {
+        const found = Bun.file(`${path}${log}`);
+        return (await found.exists()) && Buffer.from(await found.bytes()).includes(MARK);
+      }),
+    );
+    return logs.includes(true);
+  } catch (error) {
+    return codeOf(error) !== 'ENOENT';
+  }
+};
+
 /**
  * Whether a relocation retired the database at `file`. One that was killed can leave the mark in the
  * log alone, so the two are read together. Answers `false` when lif cannot tell.
  */
 export const isRetired = async (host: Pick<Host, 'tmpdir'>, file: string): Promise<boolean> => {
+  if (!(await canBeMarked(file))) {
+    return false;
+  }
   const count = await countTasks(host, file);
   return 'tasks' in count && count.isRetired === true;
 };

@@ -19,6 +19,7 @@ import { Application } from '@loomcli/core';
 
 import type { Board } from './board';
 import { MIGRATIONS } from './migrations';
+import { refuseSplitBoard } from './refusals';
 import {
   copyTo,
   DatabaseError,
@@ -1545,6 +1546,170 @@ describe('a log left alone in the board directory beside a shared database', () 
     expect(mock.stderr.text).toContain(`run \`mv -n ${home} ${target}\``);
     expect(mock.stderr.text).not.toContain(`mv -n ${home} ${database}`);
     expect(await snapshot(root)).toEqual(before);
+  });
+});
+
+/** The marked file is under the shared git directory, and the database with the task was moved. */
+const emptiedUnderGit = async () => {
+  const { from, root, to } = await killedRelocation('after');
+  const moved = join(root, 'moved.db');
+  await rename(to, moved);
+  await rename(from, to);
+  return { emptied: to, moved, putBack: () => rename(moved, to), root };
+};
+/** The git directory was moved from beside a marked file, or from beside a mark in the log. */
+const emptiedWithoutGit = async (when: 'before' | 'after') => {
+  const { from, root } = await killedRelocation(when);
+  const moved = join(await temporaryDirectory(), 'git-aside');
+  await rename(join(root, '.git'), moved);
+  return { emptied: from, moved, putBack: () => rename(moved, join(root, '.git')), root };
+};
+/** Each state in which lif would use an emptied database, and what lif advises there. */
+const EMPTIED = [
+  [
+    'under the shared git directory',
+    emptiedUnderGit,
+    'If you moved a Git directory that has them, put it back. Otherwise, first move every file in that folder whose name starts with lif.db elsewhere. Then put the database that has them there as lif.db, or a copy of it, and its log, if it has one, as lif.db-wal. Without one, lif starts an empty one.',
+  ],
+  [
+    'without its git directory',
+    () => emptiedWithoutGit('after'),
+    'If you moved the .git of this folder, put it back. Otherwise, first move every file',
+  ],
+  [
+    'with the mark in its log',
+    () => emptiedWithoutGit('before'),
+    'If you moved the .git of this folder, put it back. Otherwise, first move every file',
+  ],
+] as const;
+
+describe('a database that a relocation emptied, where lif would use it', () => {
+  test.each(
+    EMPTIED.flatMap(([place, make, advice]) =>
+      ['list', 'add Second', 'guide', 'init', 'doctor'].map(
+        (command) => [place, command, make, advice] as const,
+      ),
+    ),
+  )('%s, stops lif %s, is explained, and no file changes', async (_, command, make, advice) => {
+    const { emptied, root } = await make();
+    const before = await snapshot(root);
+
+    const mock = await runLif(root, command.split(' '));
+    const said = mock.stdout.text + mock.stderr.text;
+
+    expect(mock.exitCode).toBe(1);
+    expect(said).toContain(
+      `The database at ${emptied} holds no tasks: a relocation copied them to another database and emptied this one.`,
+    );
+    expect(said).toContain(advice);
+    expect(said).not.toContain('Run the command again');
+    expect(await snapshot(root)).toEqual(before);
+  });
+
+  test.each(EMPTIED)('%s, is out of the way once the tasks are put back', async (_, make) => {
+    const { putBack, root } = await make();
+    await putBack();
+
+    expect(await titles(root)).toEqual(['Made outside git']);
+  });
+
+  test.each(EMPTIED)('%s, is out of the way once it is moved, as lif says', async (_, make) => {
+    const { emptied, root } = await make();
+    await Promise.all(['', '-wal', '-shm'].map((part) => rm(`${emptied}${part}`, { force: true })));
+
+    expect(await titles(root)).toEqual([]);
+  });
+
+  test('brings every task back when the database and its log are put there, as lif says', async () => {
+    const { emptied, moved, root } = await emptiedWithoutGit('after');
+    // As the first command does that opens the relocated database.
+    const relocated = new Database(join(moved, 'lif', 'lif.db'));
+    relocated.run('PRAGMA journal_mode = WAL');
+    relocated.close();
+    await addAndDie(join(moved, 'lif', 'lif.db'), 'Logged');
+
+    const { stderr } = await runLif(root, ['list']);
+    await rm(emptied);
+    await copyFile(join(moved, 'lif', 'lif.db'), emptied);
+    await copyFile(join(moved, 'lif', 'lif.db-wal'), `${emptied}-wal`);
+
+    expect(stderr.text).toContain('and its log, if it has one, as lif.db-wal');
+    expect(await titles(root)).toEqual(['Made outside git', 'Logged']);
+  });
+
+  test('is told to a session by the hook', async () => {
+    const { emptied, root } = await emptiedUnderGit();
+
+    const mock = await runLif(root, ['guide', '--hook']);
+
+    expect(mock.exitCode).toBe(0);
+    expect(mock.stdout.text).toContain(`The database at ${emptied} holds no tasks`);
+  });
+
+  test('is not offered as one to keep beside a database in the board directory', async () => {
+    const { from, root, to } = await killedRelocation('after');
+    await rename(from, join(root, 'emptied.db'));
+    await rename(to, from);
+    await rename(join(root, 'emptied.db'), to);
+    await age(to);
+    const before = await snapshot(root);
+
+    const mock = await runLif(root, ['list']);
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stderr.text).toContain(`The database at ${to} holds no tasks: a relocation`);
+    expect(mock.stderr.text).toContain(`The one at ${from} holds 1 task.`);
+    expect(mock.stderr.text).not.toContain('is the copy');
+    expect(mock.stderr.text).not.toContain(`To keep the one at ${to}`);
+    expect(await snapshot(root)).toEqual(before);
+
+    const doctor = await runLif(root, ['doctor', '--format', 'json']);
+
+    expect(JSON.parse(doctor.stdout.text).problems).toMatchObject([{ code: 'database-emptied' }]);
+
+    await runPrinted(root, mock.stderr.text, 'mv');
+
+    expect(await titles(root)).toEqual(['Made outside git']);
+  });
+
+  test('names a database in the board directory that lif cannot read', async () => {
+    const { from, root, to } = await killedRelocation('after');
+    await rm(to);
+    await rename(from, to);
+    await writeFile(from, 'not a database');
+
+    const mock = await runLif(root, ['list']);
+
+    expect(mock.stderr.text).toContain(`The database at ${to} holds no tasks: a relocation`);
+    expect(mock.stderr.text).toContain(`lif cannot tell whether the one at ${from} holds anything`);
+  });
+
+  test('is not meant when the relocation ran since the board was found', async () => {
+    const { from, root } = await killedRelocation('after');
+    const messages: string[] = [];
+    const probe = new Application('probe', { description: 'Uses a board found earlier.' }).action(
+      async ({ host }) => {
+        // As a command found it before the folder was a repository.
+        const board = {
+          configured: true,
+          database: from,
+          databaseHome: from,
+          directory: dirname(from),
+          exists: true,
+        };
+        try {
+          await refuseSplitBoard(host, board, { creating: false });
+        } catch (error) {
+          messages.push(String(error));
+        }
+      },
+    );
+
+    await probe.run({ process: mockIn(root) });
+
+    expect(messages).toEqual([
+      expect.stringContaining('was relocated while this command ran. Run the command again.'),
+    ]);
   });
 });
 

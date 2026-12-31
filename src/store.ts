@@ -62,7 +62,7 @@ export class RelocationError extends FatalError {
   override name = 'RelocationError';
 }
 
-const relocatedMeanwhile = (path: string): RelocatedDatabaseError =>
+export const relocatedMeanwhile = (path: string): RelocatedDatabaseError =>
   new RelocatedDatabaseError(
     `The board's database at ${escapeControlCharacters(path)} was relocated while this command ran. Run the command again.`,
   );
