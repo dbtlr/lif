@@ -251,7 +251,7 @@ const sizeOf = async (path: string): Promise<number | undefined> => {
  * can hold the only copy of recent tasks, and takes a file of one byte for an empty one. Where the
  * file system has hard links, lif itself never leaves an empty one: see `publishNew`.
  */
-export const requireContent = async (path: string): Promise<void> => {
+const requireContent = async (path: string): Promise<void> => {
   const size = await sizeOf(path);
   if (size === 0) {
     throw damaged(path, 'it is empty');

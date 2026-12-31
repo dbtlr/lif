@@ -1430,6 +1430,16 @@ const logLeftBehind = async () => {
 const says = ({ from, log, to }: { from: string; log: string; to: string }) =>
   `The database log at ${log} has no database beside it, and can hold recent tasks. The board uses the database at ${to}. Nothing was changed. If you moved that database from ${from} and have not used lif since, move it back: run \`mv -n ${to} ${from}\`. If \`lif init\` put it there, leave it: it is a copy, and the log does not belong to it. Otherwise, move ${from}-wal and ${from}-shm elsewhere and keep the log. Do not put it beside a database that was used since, because it can damage that one. Then run the command again.`;
 
+/** What lif says when moving the database back would not bring the tasks back. */
+const withoutMoveBack = async (paths: { from: string; to: string }): Promise<string> => {
+  const { from, to } = paths;
+  // SQLite does not leave the same files on every system.
+  const names = await readdir(dirname(from));
+  const files = ['-wal', '-shm'].filter((part) => names.includes(`lif.db${part}`));
+  const left = files.map((part) => `${from}${part}`).join(' and ');
+  return `The database log at ${from}-wal has no database beside it, and can hold recent tasks. The board uses the database at ${to}. Nothing was changed. Move ${left} elsewhere and keep the log.`;
+};
+
 describe('a log left alone in the board directory beside a shared database', () => {
   test.each(['list', 'add Second', 'guide', 'init'])(
     'stops lif %s, names both, and no file changes',
@@ -1516,18 +1526,73 @@ describe('a log left alone in the board directory beside a shared database', () 
     expect(await Bun.file(kept).exists()).toBe(false);
   });
 
-  test('gives a command that replaces nothing', async () => {
-    const { from, root } = await logLeftBehind();
-    await mkdir(from);
-    await writeFile(join(from, 'lif.db'), 'Something else');
+  test.each([
+    ['an empty folder', async (path: string) => mkdir(path)],
+    [
+      'a folder with a database',
+      async (path: string) => {
+        await mkdir(path);
+        await writeFile(join(path, 'lif.db'), 'Something else');
+      },
+    ],
+  ])('does not tell to move the database to where %s is', async (_, occupy) => {
+    const paths = await logLeftBehind();
+    await occupy(paths.from);
 
-    const stopped = await runLif(root, ['list']);
-    const command = stopped.stderr.text.split('`').find((part) => part.startsWith('mv')) ?? '';
-    // Whether a system calls it a failure that nothing was moved differs.
-    await Bun.spawn(['/bin/sh', '-c', command], { stderr: 'ignore' }).exited;
+    const mock = await runLif(paths.root, ['list']);
 
-    expect(command).not.toBe('');
-    expect(await readFile(join(from, 'lif.db'), 'utf8')).toBe('Something else');
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stderr.text).toContain(await withoutMoveBack(paths));
+    expect(mock.stderr.text).not.toContain('move it back');
+  });
+
+  test('does not tell to move the database back beside the mark of a relocation', async () => {
+    const { from, root, to } = await killedRelocation('before');
+    await rename(from, to);
+
+    const mock = await runLif(root, ['list']);
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stderr.text).toContain(await withoutMoveBack({ from, to }));
+    expect(mock.stderr.text).not.toContain('move it back');
+
+    await Promise.all(['-wal', '-shm'].map((part) => rm(`${from}${part}`, { force: true })));
+
+    expect(await titles(root)).toEqual(['Made outside git']);
+  });
+
+  test('does not tell to move back a database that a relocation emptied', async () => {
+    const { from, root, to } = await logLeftBehind();
+    const other = await killedRelocation('after');
+    await rename(other.from, to);
+
+    const mock = await runLif(root, ['list']);
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stderr.text).not.toContain('move it back');
+
+    await Promise.all(['-wal', '-shm'].map((part) => rm(`${from}${part}`, { force: true })));
+    const next = await runLif(root, ['list']);
+
+    expect(next.stderr.text).toContain(`The database at ${to} holds no tasks`);
+  });
+
+  test('tells to move it back when a task only holds the bytes of the mark', async () => {
+    const { from, root, to } = await boardLeftBehind();
+    await runKilled(
+      dirname(from),
+      `const { Database } = require('bun:sqlite');
+       const database = new Database(${JSON.stringify(from)});
+       database.run('PRAGMA wal_checkpoint(TRUNCATE)');
+       database.run("INSERT INTO task (title, body, state, position, created_at) VALUES ('Logged', CAST(x'7fffffff' AS TEXT), 'todo', 9, '')");
+       process.kill(process.pid, 'SIGKILL');`,
+    );
+    await mkdir(dirname(to));
+    await rename(from, to);
+
+    const mock = await runLif(root, ['list']);
+
+    expect(mock.stderr.text).toContain(`move it back: run \`mv -n ${to} ${from}\``);
   });
 
   test('is found beside the missing target of a link', async () => {

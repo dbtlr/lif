@@ -12,7 +12,7 @@ import type { BoardHost, FoundBoard } from './board';
 import { canBeFile, isDirectory, isFile, isSymbolicLink, isTaken } from './files';
 import { shellWord } from './shell';
 import { relocatedMeanwhile, requireBoardContent } from './store';
-import { countTasks, isRetired } from './task-count';
+import { canRejoin, countTasks, isRetired, loneLog } from './task-count';
 import type { LoneLog, TaskCount } from './task-count';
 
 /** Joins names in a message. */
@@ -211,6 +211,18 @@ const bringConfig = (config: string, directory: string): string =>
     `move ${config} to ${directory}`,
   );
 
+/** What stays behind in the board directory `hidden` when only its config is taken, as a sentence. */
+const leftWith = async (hidden: string, name: string): Promise<string> => {
+  const place = join(hidden, name);
+  if (await canBeFile(place)) {
+    return ` The board at ${hidden} has a database of its own, which can hold other tasks, and this sets those aside.`;
+  }
+  const alone = await loneLog(place);
+  return alone === undefined
+    ? ''
+    : ` The board at ${hidden} has a database log at ${alone.log} without its database, which can hold recent tasks, and this leaves it behind.`;
+};
+
 /**
  * How to go on when the only board is the hidden one. A board directory that is already there must
  * go first, because `mv` would put the board inside it. So must a database of the repository, which
@@ -233,9 +245,7 @@ const moveBoard = async (
   // Beside the git directory, where the database here lacks only the config that is there.
   if (dirname(database) === directory && (await canBeFile(database))) {
     const bringOnly = bringConfig(join(hidden, CONFIG_FILE), directory);
-    const others = (await canBeFile(join(hidden, basename(database))))
-      ? ` The board at ${hidden} has a database of its own, which can hold other tasks, and this sets those aside.`
-      : '';
+    const others = await leftWith(hidden, basename(database));
     return `${start} The primary checkout also has a database at ${database}, which can hold tasks. To use those tasks, ${bringOnly}, and run the command again.${others} To use the board at ${hidden} instead, first move ${directory} out of the way, which sets those tasks aside. Then ${bring}, and run the command again.`;
   }
   const move = exists ? `First move ${directory} out of the way. Then ${bring}` : sentence(bring);
@@ -400,26 +410,42 @@ const refuseEmptied = async (host: BoardHost, board: FoundBoard): Promise<void> 
   );
 };
 
-/** Stops for a log in the board directory that can hold tasks the shared database lacks. */
-const refuseLogPassedOver = async (
-  board: FoundBoard,
-  { database, files, log }: LoneLog,
-): Promise<never> => {
-  const { databaseHome } = board;
+/** The advice to move the shared database back beside its log, where that would bring the tasks back. */
+const moveBackAdvice = async (
+  host: BoardHost,
+  databaseHome: string,
+  database: string,
+): Promise<string> => {
   // The file and not a link to it, because SQLite looks for the log beside the file.
   const moved = await realpath(databaseHome);
+  // Into a folder, `mv` would put it inside.
+  if ((await isTaken(database)) || !(await canRejoin(host, moved, database))) {
+    return '';
+  }
   const moveBack = commandOr(
     [moved, database],
     `mv -n ${shellWord(moved)} ${shellWord(database)}`,
     `move ${moved} to ${database}`,
   );
+  return `If you moved that database from ${database} and have not used lif since, move it back: ${moveBack}. If \`lif init\` put it there, leave it: it is a copy, and the log does not belong to it. Otherwise, `;
+};
+
+/** Stops for a log in the board directory that can hold tasks the shared database lacks. */
+const refuseLogPassedOver = async (
+  host: BoardHost,
+  board: FoundBoard,
+  { database, files, log }: LoneLog,
+): Promise<never> => {
+  const { databaseHome } = board;
+  const advice = await moveBackAdvice(host, databaseHome, database);
+  const aside = `move ${LIST.format(files)} elsewhere and keep the log.`;
   throw new LogWithoutDatabaseError(
     board,
     escapeControlCharacters(
       `The database log at ${log} has no database beside it, and can hold recent tasks. The board uses the database at ${databaseHome}.`,
     ),
     escapeControlCharacters(
-      `If you moved that database from ${database} and have not used lif since, move it back: ${moveBack}. If \`lif init\` put it there, leave it: it is a copy, and the log does not belong to it. Otherwise, move ${LIST.format(files)} elsewhere and keep the log. Do not put it beside a database that was used since, because it can damage that one. Then run the command again.`,
+      `${advice}${advice === '' ? sentence(aside) : aside} Do not put it beside a database that was used since, because it can damage that one. Then run the command again.`,
     ),
   );
 };
@@ -439,7 +465,7 @@ export const refuseSplitBoard = async (
     await requireBoardContent(board);
   }
   if (board.logPassedOver !== undefined) {
-    await refuseLogPassedOver(board, board.logPassedOver);
+    await refuseLogPassedOver(host, board, board.logPassedOver);
   }
   await refuseTwoDatabases(host, board);
   await refuseEmptied(host, board);
