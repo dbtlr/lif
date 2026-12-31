@@ -7,16 +7,19 @@ import { basename, dirname, join } from 'node:path';
 
 import { escapeControlCharacters, FatalError } from '@loomcli/core';
 
-import { CONFIG_FILE } from './board';
+import { CONFIG_FILE, resolveBoard } from './board';
 import type { BoardHost, FoundBoard } from './board';
 import { canBeFile, isDirectory, isFile, isSymbolicLink, isTaken } from './files';
 import { shellWord } from './shell';
-import { requireBoardContent } from './store';
-import { countTasks } from './task-count';
+import { relocatedMeanwhile, requireBoardContent } from './store';
+import { countTasks, isRetired } from './task-count';
 import type { LoneLog, TaskCount } from './task-count';
 
 /** Joins names in a message. */
 export const LIST = new Intl.ListFormat('en');
+
+const emptied = (path: string): string =>
+  `The database at ${path} holds no tasks: a relocation copied them to another database and emptied this one.`;
 
 /** How long both databases of a relocation that is under way can hold its tasks. */
 const RELOCATION_GRACE_MS = 2000;
@@ -72,8 +75,9 @@ export const sentence = (advice: string): string =>
   advice.charAt(0).toUpperCase() + advice.slice(1);
 
 /** A stop that `lif doctor` lists as a problem and then goes on with its other checks. */
-export class HiddenRecordsError extends FatalError {
-  static override readonly code: string = 'hidden-records';
+export abstract class HiddenRecordsError extends FatalError {
+  /** The code of the finding, which is the code of the error too. */
+  abstract readonly finding: string;
   override name = 'HiddenRecordsError';
   /** The board as it was found. */
   readonly board: FoundBoard;
@@ -91,13 +95,22 @@ export class HiddenRecordsError extends FatalError {
 /** Two databases of one board, where using one can hide what the other holds. */
 export class TwoDatabasesError extends HiddenRecordsError {
   static override readonly code = 'two-databases';
+  readonly finding = TwoDatabasesError.code;
   override name = 'TwoDatabasesError';
 }
 
 /** A log without its database in the board directory, where using the shared one can hide its tasks. */
 export class LogWithoutDatabaseError extends HiddenRecordsError {
   static override readonly code = 'log-without-database';
+  readonly finding = LogWithoutDatabaseError.code;
   override name = 'LogWithoutDatabaseError';
+}
+
+/** A database that a relocation emptied, where lif would use it. The tasks are somewhere else. */
+export class EmptiedDatabaseError extends HiddenRecordsError {
+  static override readonly code = 'database-emptied';
+  readonly finding = EmptiedDatabaseError.code;
+  override name = 'EmptiedDatabaseError';
 }
 
 /** Says that a board waits for the next run, when the checkout must be put right before it moves. */
@@ -237,10 +250,11 @@ const unusedName = async (folder: string, attempt = 1): Promise<string> => {
   return (await isTaken(name)) ? unusedName(folder, attempt + 1) : name;
 };
 
-/** How to keep either of two databases, once git leads every worktree to both. */
+/** How to keep either of two databases, once git leads every worktree to both. An emptied one is not offered. */
 const chooseDatabase = async (
   { configured, databaseHome, directory }: FoundBoard,
   { database, otherConfig }: NonNullable<FoundBoard['passedOver']>,
+  isHomeEmptied: boolean,
 ): Promise<string> => {
   const folder = dirname(databaseHome);
   const aside = await unusedName(folder);
@@ -255,14 +269,16 @@ const chooseDatabase = async (
     `mkdir ${shellWord(aside)} && mv ${shellWord(database)}* ${shellWord(aside)}/`,
     `move ${database}, and the files beside it whose names start with ${basename(database)}, to another folder`,
   );
-  const choices = `keep one and set the other aside. To keep the one at ${database}, ${keepBeside}. To keep the one at ${databaseHome}, ${keepHome}.`;
+  const choices = isHomeEmptied
+    ? `keep the one at ${database} and set the emptied one aside: ${keepBeside}.`
+    : `keep one and set the other aside. To keep the one at ${database}, ${keepBeside}. To keep the one at ${databaseHome}, ${keepHome}.`;
   if (otherConfig === undefined) {
     return choices;
   }
-  if (configured) {
-    return `${choices} Either way, lif uses the config in ${directory} and not the one at ${otherConfig}, so copy over what you need from that one.`;
-  }
-  return `${choices} Either way, bring the board's config to the primary checkout: ${bringConfig(otherConfig, directory)}.`;
+  const also = `${choices} ${isHomeEmptied ? 'Also' : 'Either way'},`;
+  return configured
+    ? `${also} lif uses the config in ${directory} and not the one at ${otherConfig}, so copy over what you need from that one.`
+    : `${also} bring the board's config to the primary checkout: ${bringConfig(otherConfig, directory)}.`;
 };
 
 /** How to end with one database that every worktree finds. */
@@ -270,6 +286,7 @@ const oneDatabase = async (
   host: BoardHost,
   board: FoundBoard,
   passedOver: NonNullable<FoundBoard['passedOver']>,
+  isHomeEmptied: boolean,
 ): Promise<string> => {
   const { checkoutFault } = board;
   if (checkoutFault?.kind === 'unlinked' && (await isTaken(linkOf(board)))) {
@@ -277,7 +294,7 @@ const oneDatabase = async (
     const reason = await linkCheckout(board, checkoutFault.setting);
     return `${sentence(reason)} If there are still two, that run says how to keep either.`;
   }
-  const choices = await chooseDatabase(board, passedOver);
+  const choices = await chooseDatabase(board, passedOver, isHomeEmptied);
   const again = 'Then run the command again.';
   if (checkoutFault === undefined) {
     return `${sentence(choices)} ${again}`;
@@ -331,23 +348,55 @@ const refuseTwoDatabases = async (host: BoardHost, board: FoundBoard): Promise<v
     return;
   }
   const used = await countTasks(host, databaseHome);
+  const isHomeEmptied = 'tasks' in used && used.isRetired === true;
   // Where git leads to both, a relocation that was killed is the usual cause.
   const copied =
     board.checkoutFault === undefined &&
     passedOver.otherConfig === undefined &&
     'tasks' in used &&
-    !used.isEmptyFile
+    !used.isEmptyFile &&
+    !isHomeEmptied
       ? ` If a relocation was cut short, the one at ${databaseHome} is the copy, and any later work is in it.`
       : '';
-  const problem = `This board has two databases, and lif cannot merge them. ${holding(databaseHome, used)} ${holding(passedOver.database, count)}${copied}`;
+  const start = isHomeEmptied
+    ? emptied(databaseHome)
+    : `This board has two databases, and lif cannot merge them. ${holding(databaseHome, used)}`;
+  const problem = `${start} ${holding(passedOver.database, count)}${copied}`;
   const tell =
     'remedy' in count
       ? `So that lif can tell, ${count.remedy}, then run the command again. Or choose now. `
       : '';
-  throw new TwoDatabasesError(
+  const Refusal = isHomeEmptied ? EmptiedDatabaseError : TwoDatabasesError;
+  throw new Refusal(
     board,
     escapeControlCharacters(problem),
-    escapeControlCharacters(`${tell}${await oneDatabase(host, board, passedOver)}`),
+    escapeControlCharacters(`${tell}${await oneDatabase(host, board, passedOver, isHomeEmptied)}`),
+  );
+};
+
+/** Stops when the only database is one that a relocation emptied, where a new one would hide the tasks. */
+const refuseEmptied = async (host: BoardHost, board: FoundBoard): Promise<void> => {
+  const { database, databaseHome, directory } = board;
+  // When one that is left behind has the mark, it came since the board was found. See `openStore`.
+  if (database !== databaseHome || !(await isRetired(host, database))) {
+    return;
+  }
+  // Outside git the folder can have become a repository since, and the tasks are where they belong.
+  const now = await resolveBoard(host);
+  if (now.database !== database) {
+    throw relocatedMeanwhile(database);
+  }
+  const name = basename(database);
+  const git =
+    dirname(database) === directory
+      ? 'If you moved the .git of this folder, put it back.'
+      : 'If you moved a Git directory that has them, put it back.';
+  throw new EmptiedDatabaseError(
+    board,
+    escapeControlCharacters(emptied(database)),
+    // Everything goes first, because the log of the emptied file would empty the one put there. SQLite
+    // finds a log by the name of its database.
+    `${git} Otherwise, first move every file in that folder whose name starts with ${name} elsewhere. Then put the database that has them there as ${name}, or a copy of it, and its log, if it has one, as ${name}-wal. Without one, lif starts an empty one.`,
   );
 };
 
@@ -393,6 +442,7 @@ export const refuseSplitBoard = async (
     await refuseLogPassedOver(board, board.logPassedOver);
   }
   await refuseTwoDatabases(host, board);
+  await refuseEmptied(host, board);
   const { checkoutFault, configured, hiddenBoard } = board;
   if (configured) {
     if (hiddenBoard !== undefined) {
