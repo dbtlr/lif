@@ -170,7 +170,12 @@ export const hookAdvice = async ({
 
 /** The advice on a database that is left in the board directory. */
 export const leftBehindAdvice = async (board: FoundBoard): Promise<Finding[]> => {
-  if (board.database === board.databaseHome || board.logAlone) {
+  if (
+    board.database === board.databaseHome ||
+    board.logAlone ||
+    // `lif init` stops for it, and does not relocate the database.
+    board.logBesideLink !== undefined
+  ) {
     return [];
   }
   const code = 'database-left-behind';

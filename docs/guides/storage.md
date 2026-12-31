@@ -151,16 +151,38 @@ directory. If you move or delete a `lif.db`, take the files beside it along.
   from beside the log, and you have not used lif since. The message gives the
   command, or says what to move when a path has characters that a message
   cannot show. lif tries the two together on copies in the temporary folder,
-  and leaves that step out when they do not make a working board, or when
-  something else has the name. If it cannot make the copies, it can still
-  offer the step. A database that `lif init` put there is a copy, and the log
-  does not belong to it.
+  and leaves that step out when they do not make a working board, when the
+  database holds a task or an entry of a task's log that the two together
+  lack, when it has a log of its own that holds something, or when something
+  else has the name. lif cannot see every later use, such as a changed title,
+  and it does not compare the tasks of a database that is damaged by itself.
+  If it cannot make the copies, it can still offer the step. A database that
+  `lif init` put there is a copy, and the log does not belong to it.
 - **Otherwise,** move the log elsewhere and keep it. Do not put it beside a
   database that was used since, because it can damage that one.
 
 If you keep the database elsewhere and `lif.db` is a symbolic link to it, its
 log is beside the file that the link leads to. When that file is missing and
 the log holds something, lif stops in the same way and names both.
+
+lif also stops when the database is there and a log beside the link itself
+holds something, unless it is itself a link to the log of that database.
+SQLite does not use that log, so its tasks would be missing
+from the board. This happens when you move `lif.db` without its log and put a
+link in its place.
+
+- **If the link leads to the database that you moved from beside this log, you
+  have not used lif since, and that database has no log of its own that holds
+  something,** move the log beside it. Give the log the name of that database
+  and keep its ending, such as `board.db-wal` for `board.db`, or
+  `board.db-journal` for a log that ends with `-journal`. The message gives the
+  command when lif has tried the two together on copies in the temporary
+  folder, and they make a working board that keeps every task and every entry
+  of a task's log. If the database is damaged by itself, lif checks only that
+  the two make a working board. It cannot tell more than that, so be sure that
+  the link leads to that database and that you have not used lif since.
+- **Otherwise,** move the log elsewhere and keep it. Beside another database,
+  or one that was used since, it can cost you the tasks in that database.
 
 ## An emptied database
 

@@ -12,8 +12,8 @@ import type { BoardHost, FoundBoard } from './board';
 import { canBeFile, isDirectory, isFile, isSymbolicLink, isTaken } from './files';
 import { shellWord } from './shell';
 import { relocatedMeanwhile, requireBoardContent } from './store';
-import { canRejoin, countTasks, isRetired, loneLog } from './task-count';
-import type { LoneLog, TaskCount } from './task-count';
+import { canBelongTogether, canRejoin, countTasks, isRetired, loneLog } from './task-count';
+import type { LogBesideLink, LoneLog, TaskCount } from './task-count';
 
 /** Joins names in a message. */
 export const LIST = new Intl.ListFormat('en');
@@ -99,7 +99,7 @@ export class TwoDatabasesError extends HiddenRecordsError {
   override name = 'TwoDatabasesError';
 }
 
-/** A log without its database in the board directory, where using the shared one can hide its tasks. */
+/** A log that the database in use does not read, where going on can hide its tasks. */
 export class LogWithoutDatabaseError extends HiddenRecordsError {
   static override readonly code = 'log-without-database';
   readonly finding = LogWithoutDatabaseError.code;
@@ -450,6 +450,36 @@ const refuseLogPassedOver = async (
   );
 };
 
+/** Stops for a log beside a link at `lif.db`, which SQLite does not read with the database there. */
+const refuseLogBesideLink = async (
+  host: BoardHost,
+  board: FoundBoard,
+  { database, files, log, target }: LogBesideLink,
+): Promise<never> => {
+  const place = `${target}${log.slice(database.length)}`;
+  // An empty log can be there, which `mv -n` would not replace.
+  const mv = (await isTaken(place)) ? 'mv' : 'mv -n';
+  const moveBeside = commandOr(
+    [log, place],
+    `${mv} ${shellWord(log)} ${shellWord(place)}`,
+    `move ${log} to ${place}`,
+  );
+  const aside = `move ${LIST.format(files)} elsewhere and keep the log.`;
+  const advice =
+    (await canBelongTogether(host, target, database)) === true
+      ? `If that is the database that you moved from beside the log, and you have not used lif since, move the log beside it: ${moveBeside}. Otherwise, ${aside}`
+      : sentence(aside);
+  throw new LogWithoutDatabaseError(
+    board,
+    escapeControlCharacters(
+      `The database log at ${log} is beside a link to the database at ${target}, which does not use it. The log can hold recent tasks.`,
+    ),
+    escapeControlCharacters(
+      `${advice} Do not put it beside another database, or one that was used since, because it can damage that one. Then run the command again.`,
+    ),
+  );
+};
+
 /**
  * Stops when the board must not be used as it was found, or when `creating` one here would split the
  * clone. A board that has a config stays in use in an unusual checkout, as it was before.
@@ -466,6 +496,9 @@ export const refuseSplitBoard = async (
   }
   if (board.logPassedOver !== undefined) {
     await refuseLogPassedOver(host, board, board.logPassedOver);
+  }
+  if (board.logBesideLink !== undefined) {
+    await refuseLogBesideLink(host, board, board.logBesideLink);
   }
   await refuseTwoDatabases(host, board);
   await refuseEmptied(host, board);

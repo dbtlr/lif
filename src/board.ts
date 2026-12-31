@@ -7,8 +7,8 @@ import type { Host } from '@loomcli/core';
 import { canBeFile, codeOf, isDirectory, isFile, isSame, isSymbolicLink, isTaken } from './files';
 import { findGit } from './git-program';
 import { GIT_POINTERS, gitCommand, refuseSplitBoard } from './refusals';
-import { isRetired, loneLog } from './task-count';
-import type { LoneLog } from './task-count';
+import { isRetired, logBesideLink, loneLog } from './task-count';
+import type { LogBesideLink, LoneLog } from './task-count';
 
 const BOARD_DIRECTORY = '.lif';
 export const CONFIG_FILE = 'config.yaml';
@@ -78,6 +78,8 @@ export type FoundBoard = Board & {
   readonly logAlone?: true;
   /** Such a log in the board directory, while there is a database where it belongs. */
   readonly logPassedOver?: LoneLog;
+  /** A log beside a link at `lif.db`, in either place, whose database is there and does not use it. */
+  readonly logBesideLink?: LogBesideLink;
   readonly checkoutFault?: CheckoutFault;
   /**
    * A board that lif does not use. One `below` the top folder, at or above the working directory,
@@ -395,6 +397,7 @@ export const resolveBoard = async (host: BoardHost): Promise<FoundBoard> => {
   const besideAlone = await loneLog(beside);
   const logAlone =
     !isHome && (besideAlone !== undefined || (await loneLog(databaseHome)) !== undefined);
+  const besideLink = (await logBesideLink(beside)) ?? (await logBesideLink(databaseHome));
   // The database is taken to be where its log is, so that every command stops for it.
   const leftBehind =
     found !== undefined &&
@@ -416,6 +419,7 @@ export const resolveBoard = async (host: BoardHost): Promise<FoundBoard> => {
     exists: await isDirectory(directory),
     ...(logAlone ? { logAlone } : {}),
     ...(isHome && besideAlone !== undefined ? { logPassedOver: besideAlone } : {}),
+    ...(besideLink === undefined ? {} : { logBesideLink: besideLink }),
     ...(found?.fault === undefined ? {} : { checkoutFault: found.fault }),
     ...(hiddenBoard === undefined ? {} : { hiddenBoard }),
     ...(passedOver === undefined ? {} : { passedOver }),
