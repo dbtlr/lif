@@ -217,6 +217,17 @@ const MARK = Buffer.alloc(4);
 MARK.writeInt32BE(RELOCATED_VERSION);
 const MARK_AT = 60;
 
+/** Whether the mark of a relocation can be anywhere in a log of the database at `path`. */
+const canLogBeMarked = async (path: string): Promise<boolean> => {
+  const logs = await Promise.all(
+    LOGS.map(async (log) => {
+      const found = Bun.file(`${path}${log}`);
+      return (await found.exists()) && Buffer.from(await found.bytes()).includes(MARK);
+    }),
+  );
+  return logs.includes(true);
+};
+
 /**
  * Whether the mark of a relocation can be on the database at `file`: in its header, or anywhere in a
  * log. It opens nothing, so it is cheap enough to ask before every command.
@@ -227,16 +238,7 @@ const canBeMarked = async (file: string): Promise<boolean> => {
     const header = await Bun.file(path)
       .slice(MARK_AT, MARK_AT + MARK.length)
       .bytes();
-    if (MARK.equals(header)) {
-      return true;
-    }
-    const logs = await Promise.all(
-      LOGS.map(async (log) => {
-        const found = Bun.file(`${path}${log}`);
-        return (await found.exists()) && Buffer.from(await found.bytes()).includes(MARK);
-      }),
-    );
-    return logs.includes(true);
+    return MARK.equals(header) || (await canLogBeMarked(path));
   } catch (error) {
     return codeOf(error) !== 'ENOENT';
   }
@@ -252,6 +254,44 @@ export const isRetired = async (host: Pick<Host, 'tmpdir'>, file: string): Promi
   }
   const count = await countTasks(host, file);
   return 'tasks' in count && count.isRetired === true;
+};
+
+/**
+ * Whether the database at `file` would be a whole one with tasks to show beside the log that is alone
+ * at the place of `missing`. It is tried on copies. Where lif cannot make them, only the mark of a
+ * relocation speaks against it.
+ */
+export const canRejoin = async (
+  { tmpdir }: Pick<Host, 'tmpdir'>,
+  file: string,
+  missing: string,
+): Promise<boolean> => {
+  let folder: string | undefined;
+  try {
+    folder = await mkdtemp(join(tmpdir, 'lif-'));
+    const copy = join(folder, basename(missing));
+    await copyFile(file, copy);
+    await chmod(copy, 0o600);
+    await Promise.all(
+      LOGS.map(async (log) => {
+        if (await Bun.file(`${missing}${log}`).exists()) {
+          await copyFile(`${missing}${log}`, `${copy}${log}`);
+          await chmod(`${copy}${log}`, 0o600);
+        }
+      }),
+    );
+    const count = countIn(new Database(copy, { create: false, readwrite: true, strict: true }));
+    return 'tasks' in count && count.isRetired !== true;
+  } catch (error) {
+    if (error instanceof SQLiteError) {
+      return false;
+    }
+    return !(await canBeMarked(file)) && !(await canLogBeMarked(missing).catch(() => true));
+  } finally {
+    if (folder !== undefined) {
+      await rm(folder, { force: true, recursive: true });
+    }
+  }
 };
 
 /** The endings of every file that SQLite keeps beside a database. */

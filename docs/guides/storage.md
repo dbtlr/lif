@@ -145,7 +145,10 @@ directory. If you move or delete a `lif.db`, take the files beside it along.
   names both. Move that database back only if it is the one that you moved
   from beside the log, and you have not used lif since. The message gives the
   command, or says what to move when a path has characters that a message
-  cannot show. A database that `lif init` put there is a copy, and the log
+  cannot show. lif tries the two together on copies in the temporary folder,
+  and leaves that step out when they do not make a working board, or when
+  something else has the name. If it cannot make the copies, it can still
+  offer the step. A database that `lif init` put there is a copy, and the log
   does not belong to it.
 - **Otherwise,** move the log elsewhere and keep it. Do not put it beside a
   database that was used since, because it can damage that one.

@@ -281,6 +281,28 @@ describe('a board beside the git directory, with a database in the primary check
     );
   });
 
+  test.each([
+    ['', (path: string) => path],
+    [
+      ' beside the missing target of its link',
+      async (path: string) => {
+        const target = join(await temporaryDirectory(), 'board.db');
+        await symlink(target, path);
+        return target;
+      },
+    ],
+  ])('names a log without its database in the other board%s', async (_, placeOf) => {
+    const { other, primary } = await withDatabase();
+    const place = await placeOf(join(other, 'lif.db'));
+    await writeFile(`${place}-wal`, 'recent tasks');
+
+    const mock = await runLif(primary, ['list']);
+
+    expect(mock.stderr.text).toContain(
+      `The board at ${other} has a database log at ${place}-wal without its database, which can hold recent tasks, and this leaves it behind.`,
+    );
+  });
+
   test('is named when lif cannot look at it', async () => {
     const { primary } = await withDatabase();
     const database = join(primary, '.lif', 'lif.db');
