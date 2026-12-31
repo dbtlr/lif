@@ -121,6 +121,11 @@ config is a separate file and stays as it is.
 database, and SQLite would write it into the copy, which can damage it too.
 Keep the files that you moved. The log can hold the only copy of recent tasks.
 
+When the write-ahead log of the database, `lif.db-wal`, holds something, lif
+first checks the two together. If `lif.db` is a link, that log is beside the
+file that it leads to. If the two do not make a whole database, lif stops and
+leaves both as they are.
+
 An empty `lif.db`, a file of zero bytes or of one, is damaged too. It is not a
 new board: on a file system with hard links, lif gives a new database its name
 only when it is complete. Task commands and `lif doctor` say so and change

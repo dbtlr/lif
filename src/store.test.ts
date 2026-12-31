@@ -1,5 +1,6 @@
 import { Database } from 'bun:sqlite';
-import { describe, expect, test } from 'bun:test';
+import type { SQLQueryBindings } from 'bun:sqlite';
+import { describe, expect, spyOn, test } from 'bun:test';
 import {
   chmod,
   copyFile,
@@ -1068,6 +1069,193 @@ const killedRelocation = async (when: 'before' | 'after') => {
   return paths;
 };
 
+const insert = (title: string): string =>
+  `INSERT INTO task (title, state, position, created_at) VALUES ('${title}', 'todo', 9, '2026-01-01')`;
+
+/** The size of a page of a database that lif made. */
+const PAGE_BYTES = 4096;
+
+/** Overwrites the bytes of the file from `start` up to `end`, or up to its end. */
+const overwrite = async (file: string, start: number, end?: number): Promise<void> => {
+  const bytes = await readFile(file);
+  await writeFile(file, bytes.fill('X', start, end));
+};
+
+/** Each part of a database whose damage makes lif stop, as the bytes that are overwritten. */
+const DAMAGE = [
+  ['the first bytes', 0, 16],
+  ['the rest of the header', 16, 100],
+  ['the schema', 100, 1100],
+  ['every page after the first', PAGE_BYTES, undefined],
+] as const;
+
+/** Changes an entry of an index, so that it does not match the row of the tag `tag-in-an-index`. */
+const spoilIndex = async (file: string): Promise<void> => {
+  const bytes = await readFile(file);
+  bytes[bytes.lastIndexOf('tag-in-an-index')] = 0x58;
+  await writeFile(file, bytes);
+};
+
+/** What the database at `file` and its log hold. */
+const contentOf = (file: string): Promise<string[]> =>
+  Promise.all([file, `${file}-wal`].map((path) => readFile(path, 'base64')));
+
+describe('a damaged database beside a log that holds a task', () => {
+  test.each(
+    DAMAGE.flatMap(([part, start, end]) =>
+      ['list', 'add Second', 'guide', 'doctor', 'init'].map(
+        (command) => [part, command, start, end] as const,
+      ),
+    ),
+  )('in %s, keeps the log when lif %s reports it', async (_, command, start, end) => {
+    const { from, root } = await boardLeftBehind();
+    await addAndDie(from, 'Logged');
+    await overwrite(from, start, end);
+    const before = await contentOf(from);
+
+    const mock = await runLif(root, command.split(' '));
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stdout.text + mock.stderr.text).toContain(`${from} is damaged (`);
+    expect(await contentOf(from)).toEqual(before);
+  });
+
+  test.each([
+    ['an index does not match its table', spoilIndex],
+    [
+      'its version is gone',
+      async (file: string) => {
+        const bytes = await readFile(file);
+        await writeFile(file, bytes.fill(0, 60, 64));
+      },
+    ],
+    ...[0, MIGRATIONS.length, MIGRATIONS.length + 1].map(
+      (version) =>
+        [
+          `it is a database of another program, at version ${version}`,
+          async (file: string) => {
+            const other = `${file}.other`;
+            const database = new Database(other);
+            database.run('CREATE TABLE other (a)');
+            database.run(`PRAGMA user_version = ${version}`);
+            database.close();
+            await rename(other, file);
+          },
+        ] as const,
+    ),
+    // breaker-2: SQLite answers this one with a plain error, and not as damage.
+    ['its schema has an unknown format', (file: string) => overwrite(file, 44, 48)],
+  ])('keeps the log when %s', async (_, spoil) => {
+    const { from, root } = await boardLeftBehind();
+    await runLif(root, ['tag', '1', 'tag-in-an-index']);
+    await addAndDie(from, 'Logged');
+    await spoil(from);
+    const before = await contentOf(from);
+
+    const mock = await runLif(root, ['list']);
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stderr.text).toContain(`${from} is damaged (`);
+    expect(await contentOf(from)).toEqual(before);
+  });
+
+  test('is not meant by a database that another lif upgrades meanwhile', async () => {
+    const { from, root } = await boardLeftBehind();
+    await rm(from);
+    const other = new Database(from);
+    for (const migration of MIGRATIONS.slice(0, 2)) {
+      other.run(migration);
+    }
+    other.run('PRAGMA user_version = 2');
+    other.run('PRAGMA journal_mode = WAL');
+    other.run(insert('Logged'));
+    // oxlint-disable-next-line typescript/unbound-method -- It is called on the database again below.
+    const { query } = Database.prototype;
+    let upgraded = false;
+    // As soon as the check has read the version.
+    const spy = spyOn(Database.prototype, 'query').mockImplementation(function upgradeFirst<
+      Row,
+      Params extends SQLQueryBindings | SQLQueryBindings[],
+    >(this: Database, sql: string) {
+      if (!upgraded && sql.includes('sqlite_schema') && this.filename === from) {
+        upgraded = true;
+        other.transaction(() => {
+          for (const migration of MIGRATIONS.slice(2)) {
+            other.run(migration);
+          }
+          other.run(`PRAGMA user_version = ${MIGRATIONS.length}`);
+        })();
+      }
+      const typed = query<Row, Params>;
+      return typed.call(this, sql);
+    });
+
+    try {
+      expect(await titles(root)).toEqual(['Logged']);
+      expect(upgraded).toBe(true);
+    } finally {
+      spy.mockRestore();
+      other.close();
+    }
+  });
+
+  test('is not meant by a table that a person added', async () => {
+    const { from, root } = await boardLeftBehind();
+    const database = new Database(from);
+    database.run('CREATE TABLE extra (a)');
+    database.close();
+    await addAndDie(from, 'Logged');
+
+    expect(await titles(root)).toEqual(['Made outside git', 'Logged']);
+  });
+
+  test('is not meant by a database that an older lif wrote', async () => {
+    const { from, root } = await boardLeftBehind();
+    await rm(from);
+    const database = new Database(from);
+    for (const migration of MIGRATIONS.slice(0, 2)) {
+      database.run(migration);
+    }
+    database.run('PRAGMA user_version = 2');
+    database.run('PRAGMA journal_mode = WAL');
+    database.close();
+    await addAndDie(from, 'Logged');
+
+    expect(await titles(root)).toEqual(['Logged']);
+  });
+
+  test('keeps the log where a link at lif.db ends', async () => {
+    const { from, root } = await boardLeftBehind();
+    const target = join(root, 'board.db');
+    await rename(from, target);
+    await symlink(target, from);
+    await addAndDie(from, 'Logged');
+    await overwrite(target, 0, 16);
+    const before = await contentOf(target);
+
+    const mock = await runLif(root, ['list']);
+
+    expect(mock.stderr.text).toContain(`${from} is damaged (`);
+    expect(await contentOf(target)).toEqual(before);
+  });
+
+  test('still works when the log holds what is damaged in the file', async () => {
+    const { from, root } = await boardLeftBehind();
+    await runKilled(
+      dirname(from),
+      `const { Database } = require('bun:sqlite');
+       const database = new Database(${JSON.stringify(from)});
+       database.run('PRAGMA wal_checkpoint(TRUNCATE)');
+       database.run('CREATE TABLE extra (a)');
+       database.run('DROP TABLE extra');
+       process.kill(process.pid, 'SIGKILL');`,
+    );
+    await overwrite(from, 0, 100);
+
+    expect(await titles(root)).toEqual(['Made outside git']);
+  });
+});
+
 /** A left-behind board whose database is gone, beside a log that holds the task `Logged`. */
 const loneLog = async () => {
   const paths = await boardLeftBehind();
@@ -1489,6 +1677,20 @@ describe('a log left alone in the board directory beside a shared database', () 
     await runPrinted(root, stopped.stderr.text, 'mv');
 
     expect(await titles(root)).toEqual(['Made outside git', 'Logged']);
+  });
+
+  test('stays when the database that lif says to move back unchecked is damaged', async () => {
+    const { from, root, to } = await logLeftBehind();
+    await overwrite(to, 0, 16);
+    // Without a folder for copies, lif cannot try the two together first.
+    const stopped = await runLif(root, ['list'], { env: { TMPDIR: '/nonexistent/folder' } });
+    await runPrinted(root, stopped.stderr.text, 'mv');
+    const before = await contentOf(from);
+
+    const mock = await runLif(root, ['list']);
+
+    expect(mock.stderr.text).toContain(`${from} is damaged (`);
+    expect(await contentOf(from)).toEqual(before);
   });
 
   test('is out of the way once it is moved, as lif says', async () => {

@@ -21,7 +21,7 @@ import type { PromptContext } from '@loomcli/prompts';
 import { KEEP_MARKER, requireBoard } from './board';
 import type { Board, FoundBoard } from './board';
 import { readConfig } from './config';
-import { canBeFile, NO_LINKS } from './files';
+import { canBeFile, endOfLink, NO_LINKS } from './files';
 import { MIGRATIONS, RELOCATED_VERSION } from './migrations';
 import { linkCheckout, LIST, sentence } from './refusals';
 import { loneLog } from './task-count';
@@ -245,11 +245,118 @@ const sizeOf = async (path: string): Promise<number | undefined> => {
   }
 };
 
+/** Fails when any page of the database is damaged, also one that nothing else here reads. */
+const requireWhole = (database: Database): void => {
+  const row = database.query<{ integrity_check: string }, []>('PRAGMA integrity_check(1)').get();
+  const answer = row?.integrity_check ?? 'no answer';
+  if (answer !== 'ok') {
+    // SQLite puts a heading with the database's name on a line above the fault.
+    throw damaged(database.filename, answer.split('\n').at(-1) ?? answer);
+  }
+};
+
+/** The names of the tables and indexes of a database. */
+const namesIn = (database: Database): string[] =>
+  database
+    .query<{ name: string }, []>("SELECT name FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'")
+    .all()
+    .map(({ name }) => name);
+
+/** The names of the tables and indexes that a database has after `migrations`. */
+const namesAfter = (migrations: readonly string[]): string[] => {
+  const database = new Database(':memory:', { strict: true });
+  try {
+    for (const migration of migrations) {
+      database.run(migration);
+    }
+    return namesIn(database);
+  } finally {
+    database.close();
+  }
+};
+
 /**
- * Fails when the database is an empty file, or is missing beside a log that holds something. It is
- * asked before SQLite opens the file, because SQLite deletes the log beside an empty database, which
- * can hold the only copy of recent tasks, and takes a file of one byte for an empty one. Where the
- * file system has hard links, lif itself never leaves an empty one: see `publishNew`.
+ * Fails when the database lacks a table or an index of its version, or has one of a later version. It
+ * is then the database of another program, or its version is damaged. What a person added is left alone,
+ * except at version 0, where a database that lif is making has nothing yet.
+ */
+const requireSchema = (database: Database): void => {
+  const row = database.query<{ user_version: number }, []>('PRAGMA user_version').get();
+  const version = row?.user_version ?? 0;
+  if (version === RELOCATED_VERSION) {
+    return;
+  }
+  const names = namesIn(database);
+  const found = new Set(names);
+  // Of a newer lif, only the first table is known.
+  const known = version > MIGRATIONS.length ? MIGRATIONS.slice(0, 1) : MIGRATIONS;
+  const expected = new Set(namesAfter(known.slice(0, version)));
+  const wrong =
+    version === 0
+      ? names[0]
+      : namesAfter(known).find((name) => found.has(name) !== expected.has(name));
+  if (wrong !== undefined) {
+    const fault = found.has(wrong) ? 'should not have' : 'lacks';
+    throw damaged(database.filename, `at version ${version}, it ${fault} "${wrong}"`);
+  }
+};
+
+/** Whether the file system lets lif write what is at `path`. */
+const isWritable = async (path: string): Promise<boolean> => {
+  try {
+    await access(path, constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Fails when the database is damaged and has a write-ahead log that holds something. SQLite writes that
+ * log into the database when the last connection closes, also when it found damage, unless that
+ * connection only reads. The two are read together, because the log can hold a whole copy of what is
+ * damaged in the file.
+ */
+const requireWholeBesideLog = async (path: string): Promise<void> => {
+  const log = `${(await endOfLink(path)) ?? path}-wal`;
+  // SQLite makes the index of the log as read-only as the database, and then nothing can write it.
+  if (((await sizeOf(log)) ?? 0) === 0 || !(await isWritable(path))) {
+    return;
+  }
+  let database: Database | undefined;
+  try {
+    database = new Database(path, { readonly: true, strict: true });
+    database.run(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+    const opened = database;
+    // In one transaction, because another lif can upgrade the database meanwhile.
+    opened.transaction(() => {
+      requireWhole(opened);
+      requireSchema(opened);
+    })();
+  } catch (error) {
+    if (error instanceof DatabaseError || isDamage(error)) {
+      throw databaseFailure(path, error, false);
+    }
+    const code = storageCode(error);
+    if (code === undefined) {
+      throw error;
+    }
+    // Nothing that is asked here fails like this in a whole database. An unknown schema format does.
+    if (error instanceof SQLiteError && code === 'SQLITE_ERROR') {
+      throw damaged(path, `${code}: ${error.message}`, { cause: error });
+    }
+    // Any other fault is met again, and named, when the database is opened to be used.
+  } finally {
+    database?.close();
+  }
+};
+
+/**
+ * Fails when the database is an empty file, or is missing beside a log that holds something, or
+ * is damaged beside a write-ahead log that does. It is asked before SQLite opens the file to write, because SQLite deletes the
+ * log beside an empty database, which can hold the only copy of recent tasks, and takes a file of one
+ * byte for an empty one. Where the file system has hard links, lif itself never leaves an empty one:
+ * see `publishNew`.
  */
 const requireContent = async (path: string): Promise<void> => {
   const size = await sizeOf(path);
@@ -262,6 +369,9 @@ const requireContent = async (path: string): Promise<void> => {
   const alone = size === undefined ? await loneLog(path) : undefined;
   if (alone !== undefined) {
     throw missingDatabase(path, alone);
+  }
+  if (size !== undefined) {
+    await requireWholeBesideLog(path);
   }
 };
 
@@ -443,16 +553,6 @@ const requireWritable = async (path: string): Promise<void> => {
   }
   // SQLite makes files of its own beside the database.
   await access(dirname(path), constants.W_OK);
-};
-
-/** Fails when any page of the database is damaged, also one that nothing else here reads. */
-const requireWhole = (database: Database): void => {
-  const row = database.query<{ quick_check: string }, []>('PRAGMA quick_check(1)').get();
-  const answer = row?.quick_check ?? 'no answer';
-  if (answer !== 'ok') {
-    // SQLite puts a heading with the database's name on a line above the fault.
-    throw damaged(database.filename, answer.split('\n').at(-1) ?? answer);
-  }
 };
 
 /**
