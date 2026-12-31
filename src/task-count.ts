@@ -10,7 +10,7 @@ import { basename, join } from 'node:path';
 
 import type { Host } from '@loomcli/core';
 
-import { canBeFile, codeOf, endOfLink, isSymbolicLink } from './files';
+import { canBeFile, codeOf, endOfLink, isSame, isSymbolicLink } from './files';
 import { MIGRATIONS, RELOCATED_VERSION } from './migrations';
 
 /** What makes a database one that lif never passes over, as a condition in SQL: anything recorded. */
@@ -137,6 +137,18 @@ const countIn = (database: Database): TaskCount => {
   }
 };
 
+/** Counts in the copy at `file`, or says that it is damaged. */
+const countOrUnknown = (file: string): TaskCount => {
+  try {
+    return countIn(new Database(file, { create: false, readwrite: true, strict: true }));
+  } catch (error) {
+    if (error instanceof SQLiteError) {
+      return { unknown: 'it is damaged' };
+    }
+    throw error;
+  }
+};
+
 /** Counts once, or answers `undefined` when another process changed the files meanwhile. */
 const tryCount = async (path: string, tmpdir: string): Promise<TaskCount | undefined> => {
   const before = await stateOf(path);
@@ -256,37 +268,90 @@ export const isRetired = async (host: Pick<Host, 'tmpdir'>, file: string): Promi
   return 'tasks' in count && count.isRetired === true;
 };
 
+/** What lif records once and never changes or removes: each task and each entry of a log, with its time. */
+const recordsIn = (database: Database): string[] =>
+  database
+    .query<{ record: string }, []>(
+      `SELECT 'task ' || number || ' ' || created_at AS record FROM task
+       UNION ALL SELECT 'entry ' || entry || ' ' || at FROM log`,
+    )
+    .all()
+    .map(({ record }) => record);
+
 /**
- * Whether the database at `file` would be a whole one with tasks to show beside the log that is alone
- * at the place of `missing`. It is tried on copies. Where lif cannot make them, only the mark of a
- * relocation speaks against it.
+ * Whether the copy at `joined` is whole, and has every record of the one at `alone`. When that one is
+ * damaged, its records are not compared.
  */
-export const canRejoin = async (
+const keepsRecords = (joined: string, alone: string): boolean => {
+  const together = new Database(joined, { strict: true });
+  try {
+    const row = together.query<{ integrity_check: string }, []>('PRAGMA integrity_check(1)').get();
+    if (row?.integrity_check !== 'ok') {
+      return false;
+    }
+    // A lif that was killed while it closed the database leaves a file that only its log makes whole.
+    if ('unknown' in countOrUnknown(alone)) {
+      return true;
+    }
+    const kept = new Set(recordsIn(together));
+    const before = new Database(alone, { strict: true });
+    try {
+      return recordsIn(before).every((record) => kept.has(record));
+    } finally {
+      before.close();
+    }
+  } finally {
+    together.close();
+  }
+};
+
+/**
+ * Whether nothing shows that the database at `file` and the log that is alone at the place of `missing`
+ * do not belong together. Tried on copies, they make a whole database. It keeps every task, and every
+ * entry of a task's log, that the one at `file` holds, unless that one is damaged by itself: then they are
+ * not compared. Groups, directions, tags, and edited text never are, and neither are the dates of the files: a plain copy, and a lif that was killed while it
+ * closed the database, both leave one that is newer than its log. Answers `undefined` when lif cannot
+ * make the copies.
+ */
+export const canBelongTogether = async (
   { tmpdir }: Pick<Host, 'tmpdir'>,
   file: string,
   missing: string,
-): Promise<boolean> => {
+): Promise<boolean | undefined> => {
+  // Its own log says that it was used since, and would be parted from it or replaced.
+  if ((await leftOf(file)) !== undefined) {
+    return false;
+  }
   let folder: string | undefined;
   try {
+    // SQLite takes such a file for an empty database, and lif stops for it as damaged.
+    if ((await sizeOf(file)) < 2) {
+      return false;
+    }
     folder = await mkdtemp(join(tmpdir, 'lif-'));
-    const copy = join(folder, basename(missing));
-    await copyFile(file, copy);
-    await chmod(copy, 0o600);
+    const joined = join(folder, basename(missing));
+    const alone = `${joined}-by-itself`;
+    await Promise.all(
+      [alone, joined].map(async (copy) => {
+        await copyFile(file, copy);
+        await chmod(copy, 0o600);
+      }),
+    );
     await Promise.all(
       LOGS.map(async (log) => {
         if (await Bun.file(`${missing}${log}`).exists()) {
-          await copyFile(`${missing}${log}`, `${copy}${log}`);
-          await chmod(`${copy}${log}`, 0o600);
+          await copyFile(`${missing}${log}`, `${joined}${log}`);
+          await chmod(`${joined}${log}`, 0o600);
         }
       }),
     );
-    const count = countIn(new Database(copy, { create: false, readwrite: true, strict: true }));
-    return 'tasks' in count && count.isRetired !== true;
+    const count = countOrUnknown(joined);
+    return 'tasks' in count && count.isRetired !== true && keepsRecords(joined, alone);
   } catch (error) {
     if (error instanceof SQLiteError) {
       return false;
     }
-    return !(await canBeMarked(file)) && !(await canLogBeMarked(missing).catch(() => true));
+    return undefined;
   } finally {
     if (folder !== undefined) {
       await rm(folder, { force: true, recursive: true });
@@ -294,22 +359,41 @@ export const canRejoin = async (
   }
 };
 
+/**
+ * Whether to offer to move the database at `file` back beside the log at the place of `missing`. Where
+ * lif cannot try the two on copies, only the mark of a relocation speaks against it.
+ */
+export const canRejoin = async (
+  host: Pick<Host, 'tmpdir'>,
+  file: string,
+  missing: string,
+): Promise<boolean> =>
+  (await canBelongTogether(host, file, missing)) ??
+  (!(await canBeMarked(file)) && !(await canLogBeMarked(missing).catch(() => true)));
+
 /** The endings of every file that SQLite keeps beside a database. */
 const BESIDE = [...LOGS, '-shm'];
 
-/** A log that holds something, and the missing database it belongs to. */
+/** A log that holds something, and that the database in use does not read. */
 export type LoneLog = {
+  /** The path that the log is named after, whether or not something is there. */
   readonly database: string;
-  /** Every file that is left of that database, the log included. */
+  /** Every file that SQLite keeps beside that path and that is there, the log included. */
   readonly files: readonly string[];
   readonly log: string;
 };
 
-/** What is left of the missing `database`, when a log that holds something is. */
-const leftOf = async (database: string): Promise<LoneLog | undefined> => {
+/**
+ * The files beside the path `database` that are named after it, when one is a log that holds something.
+ * A link to a file beside the database at `inUse` is left out, because that one is in use.
+ */
+const leftOf = async (database: string, inUse?: string): Promise<LoneLog | undefined> => {
   const found = await Promise.all(
     BESIDE.map(async (ending) => {
       const path = `${database}${ending}`;
+      if (inUse !== undefined && (await isSame(path, `${inUse}${ending}`))) {
+        return [];
+      }
       try {
         const file = await stat(path);
         return file.isFile() ? [{ holds: LOGS.includes(ending) && file.size > 0, path }] : [];
@@ -339,4 +423,19 @@ export const loneLog = async (path: string): Promise<LoneLog | undefined> => {
   const alone = (await leftOf(place)) ?? (await leftOf(path));
   // Asked again, because another process can have made the database since.
   return (await canBeFile(place)) ? undefined : alone;
+};
+
+/** A log beside a link at `lif.db`, and the database that the link leads to, which does not use it. */
+export type LogBesideLink = LoneLog & {
+  readonly target: string;
+};
+
+/** The log beside the symbolic link at `path` when the database that it leads to is there. */
+export const logBesideLink = async (path: string): Promise<LogBesideLink | undefined> => {
+  const target = (await isSymbolicLink(path)) ? await endOfLink(path) : undefined;
+  if (target === undefined || !(await canBeFile(target))) {
+    return undefined;
+  }
+  const left = await leftOf(path, target);
+  return left && { ...left, target };
 };

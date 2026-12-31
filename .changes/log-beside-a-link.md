@@ -1,0 +1,1 @@
+- Stop when `lif.db` is a symbolic link to a database, and a log beside the link itself holds something. lif did not show the tasks in that log, and `lif init` could delete the log when it relocated the database. lif now names both, and gives the command that brings the tasks back when the two belong together. `lif doctor` lists it as `log-without-database`.

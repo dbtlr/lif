@@ -12,6 +12,7 @@ import {
   rm,
   stat,
   symlink,
+  utimes,
   writeFile,
 } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -1069,6 +1070,13 @@ const killedRelocation = async (when: 'before' | 'after') => {
   return paths;
 };
 
+/** Runs `sql` on the database at `file`, as a program that uses it does. */
+const change = (file: string, sql: string): void => {
+  const database = new Database(file);
+  database.run(sql);
+  database.close();
+};
+
 const insert = (title: string): string =>
   `INSERT INTO task (title, state, position, created_at) VALUES ('${title}', 'todo', 9, '2026-01-01')`;
 
@@ -1095,6 +1103,26 @@ const spoilIndex = async (file: string): Promise<void> => {
   bytes[bytes.lastIndexOf('tag-in-an-index')] = 0x58;
   await writeFile(file, bytes);
 };
+
+/** What gives a database a later date than its log, although nobody used it since. */
+const LATER = [
+  [
+    'was moved as a copy',
+    async (file: string) => {
+      await copyFile(file, `${file}.copy`);
+      await rename(`${file}.copy`, file);
+      await utimes(file, new Date(), new Date(Date.now() + 5000));
+    },
+  ],
+  [
+    'was partly written when lif was killed',
+    async (file: string) => {
+      // The log has this page whole, as it has every page that it was being written from.
+      await overwrite(file, PAGE_BYTES, 2 * PAGE_BYTES);
+      await utimes(file, new Date(), new Date(Date.now() + 5000));
+    },
+  ],
+] as const;
 
 /** What the database at `file` and its log hold. */
 const contentOf = (file: string): Promise<string[]> =>
@@ -1574,6 +1602,211 @@ describe('a link at lif.db whose target is gone, with a log beside the target', 
   });
 });
 
+/**
+ * A board whose database was moved to `target` without its log, with a link to it in its place. The
+ * log beside the link holds the task `Logged`.
+ */
+const logBesideLink = async (place: (typeof LINKED_IN)[number], tag?: string) => {
+  const { database, root } = await boardFor(place);
+  if (tag !== undefined) {
+    await runLif(root, ['tag', '1', tag]);
+  }
+  await addAndDie(database, 'Logged');
+  const target = join(root, 'elsewhere', 'board.db');
+  await mkdir(dirname(target));
+  await rename(database, target);
+  await symlink(target, database);
+  return { database, root, target };
+};
+
+const besideLink = ({ database, target }: { database: string; target: string }) =>
+  `The database log at ${database}-wal is beside a link to the database at ${target}, which does not use it. The log can hold recent tasks.`;
+
+describe('a log beside a link at lif.db that leads to a database', () => {
+  test.each(
+    LINKED_IN.flatMap((place) =>
+      ['list', 'add Second', 'guide', 'init', 'doctor'].map((command) => [place, command] as const),
+    ),
+  )('%s, stops lif %s, and no file changes', async (place, command) => {
+    const { database, root, target } = await logBesideLink(place);
+    const before = await snapshot(root);
+
+    const mock = await runLif(root, command.split(' '));
+    const said = mock.stdout.text + mock.stderr.text;
+
+    expect(mock.exitCode).toBe(1);
+    expect(said).toContain(besideLink({ database, target }));
+    expect(said).toContain(
+      `If that is the database that you moved from beside the log, and you have not used lif since, move the log beside it: run \`mv -n ${database}-wal ${target}-wal\`. Otherwise, move ${database}-wal and ${database}-shm elsewhere and keep the log. Do not put it beside another database, or one that was used since, because it can damage that one. Then run the command again.`,
+    );
+    expect(await snapshot(root)).toEqual(before);
+  });
+
+  test.each(LINKED_IN)(
+    '%s, keeps its task when the command that lif gives is run',
+    async (place) => {
+      const { root } = await logBesideLink(place);
+
+      const stopped = await runLif(root, ['list']);
+      await runPrinted(root, stopped.stderr.text, 'mv');
+
+      expect(await titles(root)).toEqual(['First', 'Logged']);
+    },
+  );
+
+  test.each(LINKED_IN)('%s, is out of the way once it is moved, as lif says', async (place) => {
+    const { database, root } = await logBesideLink(place);
+    const kept = join(root, 'kept-log');
+    await rename(`${database}-wal`, kept);
+    const { size } = await stat(kept);
+
+    expect(await titles(root)).toEqual(['First']);
+    expect(size).toBeGreaterThan(0);
+  });
+
+  test('keeps its task when an empty log is beside the database', async () => {
+    const { root, target } = await logBesideLink('outside git');
+    await writeFile(`${target}-wal`, '');
+
+    const stopped = await runLif(root, ['list']);
+    await runPrinted(root, stopped.stderr.text, 'mv');
+
+    expect(await titles(root)).toEqual(['First', 'Logged']);
+  });
+
+  test.each([
+    ['got a task since', async ({ target }: { target: string }) => change(target, insert('Later'))],
+    [
+      'has a log of its own',
+      ({ target }: { target: string }) => addAndDie(target, 'In its own log'),
+    ],
+    [
+      'is another one, and older than the log',
+      async ({ target }: { target: string }) => {
+        const other = await boardFor('outside git');
+        await rename(other.database, target);
+        await age(target);
+      },
+    ],
+  ])('is not to go beside a database that %s', async (_, alter) => {
+    const paths = await logBesideLink('outside git');
+    await alter(paths);
+
+    const mock = await runLif(paths.root, ['list']);
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stderr.text).toContain(besideLink(paths));
+    expect(mock.stderr.text).toContain(`Nothing was changed. Move ${paths.database}-wal`);
+    expect(mock.stderr.text).not.toContain('run `mv');
+  });
+
+  test.each(LATER)('keeps its task when the database %s', async (_, alter) => {
+    const { root, target } = await logBesideLink('outside git');
+    await alter(target);
+
+    const stopped = await runLif(root, ['list']);
+    await runPrinted(root, stopped.stderr.text, 'mv');
+
+    expect(await titles(root)).toEqual(['First', 'Logged']);
+  });
+
+  test.each(['', 'x'])('is not to go beside a file that holds only "%s"', async (content) => {
+    const paths = await logBesideLink('outside git');
+    await writeFile(paths.target, content);
+
+    const mock = await runLif(paths.root, ['list']);
+
+    expect(mock.stderr.text).toContain(besideLink(paths));
+    expect(mock.stderr.text).not.toContain('run `mv');
+  });
+
+  test('is not to go beside a database with a damaged index', async () => {
+    const paths = await logBesideLink('outside git', 'tag-in-an-index');
+    await spoilIndex(paths.target);
+
+    const mock = await runLif(paths.root, ['list']);
+
+    expect(mock.stderr.text).toContain(besideLink(paths));
+    expect(mock.stderr.text).not.toContain('run `mv');
+  });
+
+  test('is not to go beside a database that lif cannot try it with', async () => {
+    const paths = await logBesideLink('outside git');
+
+    const mock = await runLif(paths.root, ['list'], { env: { TMPDIR: '/nonexistent/folder' } });
+
+    expect(mock.stderr.text).toContain(besideLink(paths));
+    expect(mock.stderr.text).not.toContain('run `mv');
+  });
+
+  test('keeps its ending when it is a rollback journal', async () => {
+    const { database, root, target } = await logBesideLink('outside git');
+    await rename(`${database}-wal`, `${database}-journal`);
+
+    const mock = await runLif(root, ['list']);
+
+    expect(mock.stderr.text).toContain(`run \`mv -n ${database}-journal ${target}-journal\``);
+  });
+
+  test('does not stop lif when it is empty', async () => {
+    const { database, root } = await logBesideLink('outside git');
+    await writeFile(`${database}-wal`, '');
+
+    expect(await titles(root)).toEqual(['First']);
+  });
+
+  test('does not stop lif when it is a link to the log of the database', async () => {
+    const { database, root, target } = await logBesideLink('outside git');
+    await rename(`${database}-wal`, `${target}-wal`);
+    await symlink(`${target}-wal`, `${database}-wal`);
+
+    expect(await titles(root)).toEqual(['First', 'Logged']);
+  });
+
+  test('stops lif when there is also a database under the shared git directory', async () => {
+    const paths = await logBesideLink('in a repository');
+    const home = join(paths.root, '.git', 'lif', 'lif.db');
+    await mkdir(dirname(home));
+    await copyFile(paths.target, home);
+
+    const mock = await runLif(paths.root, ['list']);
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stderr.text).toContain(besideLink(paths));
+  });
+
+  test('stops lif when a relocation emptied the database that the link leads to', async () => {
+    const paths = await logBesideLink('in a repository');
+    const other = await killedRelocation('after');
+    await rename(other.from, paths.target);
+
+    const mock = await runLif(paths.root, ['list']);
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stderr.text).toContain(besideLink(paths));
+    expect(mock.stderr.text).not.toContain('run `mv');
+  });
+
+  test('is a problem to lif doctor, which does not say to relocate the database', async () => {
+    const { root } = await logBesideLink('in a repository');
+
+    const mock = await runLif(root, ['doctor', '--format', 'json']);
+    const { advice, problems } = JSON.parse(mock.stdout.text);
+
+    expect(problems.map(({ code }: { code: string }) => code)).toEqual(['log-without-database']);
+    expect(advice.map(({ code }: { code: string }) => code)).not.toContain('database-left-behind');
+  });
+
+  test('is told to a session by the hook', async () => {
+    const paths = await logBesideLink('under the shared git directory');
+
+    const mock = await runLif(paths.root, ['guide', '--hook']);
+
+    expect(mock.exitCode).toBe(0);
+    expect(mock.stdout.text).toContain(besideLink(paths));
+  });
+});
+
 test('lif doctor says nothing about files in a board directory that is gone', async () => {
   const { database, root } = await boardFor('under the shared git directory');
   await addAndDie(database, 'Logged');
@@ -1677,6 +1910,47 @@ describe('a log left alone in the board directory beside a shared database', () 
     await runPrinted(root, stopped.stderr.text, 'mv');
 
     expect(await titles(root)).toEqual(['Made outside git', 'Logged']);
+  });
+
+  test.each(LATER)('keeps its task when the shared database %s', async (_, alter) => {
+    const { root, to } = await logLeftBehind();
+    await alter(to);
+
+    const stopped = await runLif(root, ['list']);
+    await runPrinted(root, stopped.stderr.text, 'mv');
+
+    expect(await titles(root)).toEqual(['Made outside git', 'Logged']);
+  });
+
+  test.each([[{}], [{ TMPDIR: '/nonexistent/folder' }]])(
+    'does not tell to move back a database that has a log of its own, with %j',
+    async (env) => {
+      const paths = await logLeftBehind();
+      const old = await stat(paths.to);
+      await addAndDie(paths.to, 'Later');
+      await utimes(paths.to, old.atime, old.mtime);
+
+      const mock = await runLif(paths.root, ['list'], { env });
+
+      expect(mock.exitCode).toBe(1);
+      expect(mock.stderr.text).toContain(await withoutMoveBack(paths));
+      expect(mock.stderr.text).not.toContain('move it back');
+    },
+  );
+
+  test.each([
+    ['', {}],
+    ['x', {}],
+    ['', { TMPDIR: '/nonexistent/folder' }],
+  ])('does not tell to move back a file that holds only "%s", with %j', async (content, env) => {
+    const paths = await logLeftBehind();
+    await writeFile(paths.to, content);
+
+    const mock = await runLif(paths.root, ['list'], { env });
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stderr.text).toContain(await withoutMoveBack(paths));
+    expect(mock.stderr.text).not.toContain('move it back');
   });
 
   test('stays when the database that lif says to move back unchecked is damaged', async () => {
