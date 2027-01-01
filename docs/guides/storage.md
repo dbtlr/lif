@@ -198,9 +198,10 @@ problem. An empty board there would hide that your tasks are somewhere else.
   moved it, put it back.
 - **Otherwise,** move `lif.db`, and every file beside it whose name starts with
   `lif.db`, to another folder. Then put the database that has your tasks, or a
-  copy of it, where `lif.db` was. Bring its log too, if it has one, as
-  `lif.db-wal`: it can hold the only copy of recent tasks. Without a database,
-  lif starts an empty one.
+  copy of it, where `lif.db` was. If it has a log, put that there too and keep
+  its ending: `lif.db-wal` or `lif.db-journal`. The log can hold the only copy
+  of recent tasks, and under the other ending it can damage the database.
+  Without a database, lif starts an empty one.
 
 When there is also a database in `.lif/` that holds something, or that lif
 cannot read, the message names it and gives the command that sets the emptied

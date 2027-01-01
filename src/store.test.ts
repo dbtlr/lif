@@ -1045,6 +1045,28 @@ const addAndDie = (file: string, title: string): Promise<void> =>
   );
 
 /**
+ * Retitles every task in the database at `file` as a writer that is killed before it commits. The
+ * file then holds the new titles, and its rollback journal the old ones.
+ */
+const retitleAndDie = (file: string, title: string): Promise<void> =>
+  runKilled(
+    dirname(file),
+    `const { Database } = require('bun:sqlite');
+     const database = new Database(${JSON.stringify(file)});
+     database.run('PRAGMA journal_mode = DELETE');
+     // So that SQLite writes to the file before the commit.
+     database.run('PRAGMA cache_size = 1');
+     database.run('PRAGMA cache_spill = 1');
+     database.run('BEGIN');
+     database.query('UPDATE task SET title = ?').run(${JSON.stringify(title)});
+     // More than the cache holds, and not in the table of the tasks, whose pages must reach the file.
+     database.run(
+       'CREATE TABLE filler AS WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 500) SELECT hex(zeroblob(200)) AS filler FROM n',
+     );
+     process.kill(process.pid, 'SIGKILL');`,
+  );
+
+/**
  * A board whose relocation was killed once the old database was retired: `before` it was closed, when
  * the mark is in the log alone, or `after`, when it is in the file.
  */
@@ -2110,7 +2132,7 @@ const EMPTIED = [
   [
     'under the shared git directory',
     emptiedUnderGit,
-    'If you moved a Git directory that has them, put it back. Otherwise, first move every file in that folder whose name starts with lif.db elsewhere. Then put the database that has them there as lif.db, or a copy of it, and its log, if it has one, as lif.db-wal. Without one, lif starts an empty one.',
+    'If you moved a Git directory that has them, put it back. Otherwise, first move every file in that folder whose name starts with lif.db elsewhere. Then put the database that has them there as lif.db, or a copy of it. If it has a log, put that there too and keep its ending: lif.db-wal or lif.db-journal. Without a database, lif starts an empty one.',
   ],
   [
     'without its git directory',
@@ -2174,8 +2196,28 @@ describe('a database that a relocation emptied, where lif would use it', () => {
     await copyFile(join(moved, 'lif', 'lif.db'), emptied);
     await copyFile(join(moved, 'lif', 'lif.db-wal'), `${emptied}-wal`);
 
-    expect(stderr.text).toContain('and its log, if it has one, as lif.db-wal');
+    expect(stderr.text).toContain('keep its ending: lif.db-wal or lif.db-journal');
     expect(await titles(root)).toEqual(['Made outside git', 'Logged']);
+  });
+
+  test('brings every task back when its log is a rollback journal, as lif says', async () => {
+    const { emptied, moved, root } = await emptiedWithoutGit('after');
+    const relocated = join(moved, 'lif', 'lif.db');
+    await retitleAndDie(relocated, 'Not committed');
+
+    const { stderr } = await runLif(root, ['list']);
+    await rm(emptied);
+    await copyFile(relocated, emptied);
+
+    const alone = new Database(emptied, { readonly: true });
+    const uncommitted = alone.query('SELECT title FROM task').all();
+    alone.close();
+    await copyFile(`${relocated}-journal`, `${emptied}-journal`);
+
+    // So the titles below come from the journal.
+    expect(uncommitted).toEqual([{ title: 'Not committed' }]);
+    expect(stderr.text).toContain('keep its ending: lif.db-wal or lif.db-journal');
+    expect(await titles(root)).toEqual(['Made outside git']);
   });
 
   test('is told to a session by the hook', async () => {
