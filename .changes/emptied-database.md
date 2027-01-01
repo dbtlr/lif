@@ -1,2 +1,0 @@
-- Explain a database that a relocation emptied when it is the one lif would use: after its `.git` was moved or deleted, or when `lif init` of lif 0.1.0 relocated such a file. Task commands and `lif doctor` said "Run the command again", which did not help, and `lif init` said that nothing changed. lif now says that the tasks are in another database and how to go on, and `lif doctor` lists it as `database-emptied`.
-- Stop offering an emptied database as the one to keep when a board has two databases.

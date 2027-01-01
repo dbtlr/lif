@@ -1,1 +1,0 @@
-- Keep the log beside a damaged `lif.db`. A command that reported the damage also emptied `lif.db-wal`, which can hold the only copy of recent tasks. lif now checks a database that has such a log before it uses it, and leaves both files as they are when it finds damage.

@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.1.2 - 2027-01-01
+
+### Fixes
+
+- Say that `.lif/` in the primary checkout holds a database that can hold tasks, before lif advises to move that folder out of the way for a board beside the Git directory. The message gives the command that keeps those tasks.
+
+- Stop when `lif.db` is a symbolic link whose target is missing, and the log beside that target still holds something. `lif list` showed an empty board and wiped the log, which can hold the only copy of recent tasks.
+- Stop `lif init` when the database under the shared Git directory is missing and its log is still there. It said that nothing changed, or made a config.
+
+- Stop when a database log in `.lif/` holds something and has no database beside it, even when there is a database under the shared Git directory. lif used that database and did not say that the log can hold recent tasks. `lif doctor` lists it as `log-without-database`.
+
+- Explain a database that a relocation emptied when it is the one lif would use: after its `.git` was moved or deleted, or when `lif init` of lif 0.1.0 relocated such a file. Task commands and `lif doctor` said "Run the command again", which did not help, and `lif init` said that nothing changed. lif now says that the tasks are in another database and how to go on, and `lif doctor` lists it as `database-emptied`.
+- Stop offering an emptied database as the one to keep when a board has two databases.
+
+- Keep the log beside a damaged `lif.db`. A command that reported the damage also emptied `lif.db-wal`, which can hold the only copy of recent tasks. lif now checks a database that has such a log before it uses it, and leaves both files as they are when it finds damage.
+
+- Stop when `lif.db` is a symbolic link to a database, and a log beside the link itself holds something. lif did not show the tasks in that log, and `lif init` could delete the log when it relocated the database. lif now names both, and gives the command that brings the tasks back when the two belong together. `lif doctor` lists it as `log-without-database`.
+
 ## v0.1.1 - 2026-12-29
 
 ### Fixes
