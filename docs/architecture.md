@@ -22,6 +22,10 @@ A log that holds something beside a symbolic link at `lif.db` stops lif even whe
 
 Going on would hide those tasks without a word. A relocation would delete a log beside the link, and a new database beside a log can cost the tasks in it. SQLite deletes the log when it makes the database file itself. It writes a write-ahead log into a database that was made whole elsewhere and put there, for which the log was not made.
 
+**lif opens a database to write only when nothing in its write-ahead log would be lost.** When the last connection that can write closes, SQLite writes the log into the database and empties it, and it passes over what it cannot read. So lif first checks the database and its log without changing either. When the log holds a commit that SQLite would pass over, or the two do not make a whole lif database, lif stops and leaves both as they are. An unfinished change at the end of a log is not damage, because a killed writer leaves one.
+
+Going on would destroy what may be the only copy of recent tasks.
+
 **A database that a relocation emptied is never taken for an empty board.** When the file marked as relocated is where lif would keep the board's database, under the shared git directory or, outside git, in `.lif/`, lif stops. It says that the file holds no tasks, and that they are in the database it was relocated to.
 
 A new database there would hide that the tasks are somewhere else.
