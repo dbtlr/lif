@@ -347,20 +347,17 @@ const isWhole = (bytes: Buffer): boolean => {
  * The command that sets the log of the database at `path` aside. Another program can have both open. It
  * would write into a log that was only renamed, and when it closes, SQLite can write the damage into
  * the database. So the command copies the log and puts a copy of the database in its place, and that
- * program keeps the old files. The copies go beside the database, or into a new folder that is named
- * after `folder`.
+ * program keeps the old files. The copies go into a new folder that is named after `folder`. The command
+ * starts with making it, so it does nothing when it is run again, and never replaces a saved log.
  */
-const setLogAside = async (path: string, folder: string | undefined): Promise<string> => {
+const setLogAside = async (path: string, folder: string): Promise<string> => {
   const log = `${path}-wal`;
-  const aside = folder === undefined ? undefined : await unusedName(folder);
-  const nameFor = (file: string) =>
-    aside === undefined ? unusedName(file) : Promise.resolve(join(aside, basename(file)));
-  const [logCopy, copy] = [await nameFor(log), await nameFor(path)];
-  const [from, to, file, fresh] = [log, logCopy, path, copy].map(shellWord);
-  const start = aside === undefined ? '' : `mkdir ${shellWord(aside)} && `;
+  const aside = await unusedName(folder);
+  const copies = [log, path].map((file) => join(aside, basename(file)));
+  const [made, from, file, to, fresh] = [aside, log, path, ...copies].map(shellWord);
   return commandOr(
-    [log, logCopy, copy],
-    `${start}cp ${from} ${to} && cp -p ${file} ${fresh} && mv ${fresh} ${file} && rm ${from}`,
+    [log, ...copies],
+    `mkdir ${made} && cp ${from} ${to} && cp -p ${file} ${fresh} && mv ${fresh} ${file} && rm ${from}`,
     escapeControlCharacters(
       `copy ${log} to another folder, put a copy of ${path} in its place, and then remove that log`,
     ),
@@ -398,7 +395,7 @@ const damagedLog = async (
   }
   return new DatabaseError(
     problem,
-    `Set it aside and keep it: ${await setLogAside(path, folder)}. Then close every other program that has the board open, and run the command again. The board can lack what only the log holds.`,
+    `Set it aside and keep it: ${await setLogAside(path, folder ?? path)}. Then close every other program that has the board open, and run the command again. The board can lack what only the log holds.`,
   );
 };
 

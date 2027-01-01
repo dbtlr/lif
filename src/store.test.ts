@@ -30,6 +30,7 @@ import {
   relocateDatabase,
   write,
 } from './store';
+import { countTasks } from './task-count';
 import {
   age,
   boardLeftBehind,
@@ -1355,6 +1356,10 @@ const damagedInPlace = async (place: 'outside git' | 'in a repository') => {
   return { file, log: `${file}-wal`, root };
 };
 
+/** Where the command in the message puts the log at `log` of a database that is where it belongs. */
+const asideOf = (log: string, ending = '-unused'): string =>
+  join(`${log.slice(0, -'-wal'.length)}${ending}`, 'lif.db-wal');
+
 describe('a damaged log beside a whole database', () => {
   test.each(
     LOG_DAMAGE.flatMap(([part, start, end]) =>
@@ -1430,28 +1435,42 @@ describe('a damaged log beside a whole database', () => {
       const before = await readFile(log);
 
       const mock = await runLif(root, ['list']);
-      await runPrinted(root, mock.stderr.text, 'cp');
+      await runPrinted(root, mock.stderr.text, 'mkdir');
 
       expect(await titles(root)).toEqual(['In the file']);
 
       await runLif(root, ['add', 'Later']);
 
       expect(await titles(root)).toEqual(['In the file', 'Later']);
-      expect(await readFile(`${log}-unused`)).toEqual(before);
+      expect(await readFile(asideOf(log))).toEqual(before);
     },
   );
 
   test('is never put over one that was set aside before', async () => {
-    const { log, root } = await damagedInPlace('outside git');
-    await writeFile(`${log}-unused`, 'an earlier one');
-    const before = await readFile(log);
+    const { file, log, root } = await damagedInPlace('outside git');
+    const first = await readFile(log);
+    const stopped = await runLif(root, ['list']);
+    await runPrinted(root, stopped.stderr.text, 'mkdir');
+    await runLif(root, ['add', 'Later']);
 
-    const mock = await runLif(root, ['list']);
-    await runPrinted(root, mock.stderr.text, 'cp');
+    // The same command again, as from the history of the shell. On macOS an empty log is there now.
+    await expect(runPrinted(root, stopped.stderr.text, 'mkdir')).rejects.toThrow('failed');
 
-    expect(await readFile(`${log}-unused`, 'utf8')).toBe('an earlier one');
-    expect(await readFile(`${log}-unused-2`)).toEqual(before);
-    expect(await titles(root)).toEqual(['In the file']);
+    expect(await readFile(asideOf(log))).toEqual(first);
+    expect(await titles(root)).toEqual(['In the file', 'Later']);
+
+    await addAndDie(file, 'Another');
+    await overwrite(log, 100, 110);
+    const second = await readFile(log);
+    const again = await runLif(root, ['list']);
+
+    await expect(runPrinted(root, stopped.stderr.text, 'mkdir')).rejects.toThrow('failed');
+
+    await runPrinted(root, again.stderr.text, 'mkdir');
+
+    expect(await readFile(asideOf(log))).toEqual(first);
+    expect(await readFile(asideOf(log, '-unused-2'))).toEqual(second);
+    expect(await titles(root)).toEqual(['In the file', 'Later']);
   });
 
   test('is set aside where git never sees it, when its database is left behind', async () => {
@@ -1482,7 +1501,7 @@ describe('a damaged log beside a whole database', () => {
     const before = await readFile(log);
 
     const mock = await runLif(root, ['list']);
-    await runPrinted(root, mock.stderr.text, 'cp');
+    await runPrinted(root, mock.stderr.text, 'mkdir');
     try {
       other.run(insert('From the other program'));
     } catch {
@@ -1491,7 +1510,7 @@ describe('a damaged log beside a whole database', () => {
       other.close();
     }
 
-    expect(await readFile(`${log}-unused`)).toEqual(before);
+    expect(await readFile(asideOf(log))).toEqual(before);
     expect(mock.stderr.text).toMatch(/`\. Then close every other program that has the board open/);
     expect(await titles(root)).toContain('In the file');
   });
@@ -1523,7 +1542,7 @@ describe('a damaged log beside a whole database', () => {
     await overwrite(`${file}-wal`, title, title + 2);
 
     const mock = await runLif(root, ['list']);
-    await runPrinted(root, mock.stderr.text, 'cp');
+    await runPrinted(root, mock.stderr.text, 'mkdir');
     await other.stdin.write('close');
     await other.stdin.end();
     await other.exited;
@@ -1561,7 +1580,7 @@ describe('a damaged log beside a whole database', () => {
     expect(mock.stderr.text).toContain(
       'move every file in that folder whose name starts with lif.db',
     );
-    expect(mock.stderr.text).not.toContain('cp ');
+    expect(mock.stderr.text).not.toContain('`mkdir');
     expect(await contentOf(from)).toEqual(before);
   });
 
@@ -1574,7 +1593,7 @@ describe('a damaged log beside a whole database', () => {
     expect(mock.stderr.text).toContain(
       'move every file in that folder whose name starts with lif.db',
     );
-    expect(mock.stderr.text).not.toContain('cp ');
+    expect(mock.stderr.text).not.toContain('`mkdir');
   });
 
   test('stops lif when it belongs to a second database that seems to hold nothing', async () => {
@@ -1701,6 +1720,38 @@ describe('a log with a commit that was never counted, from one killed writer', (
 
     expect(mock.stderr.text).toContain(`${from} is damaged (`);
     expect(await contentOf(from)).toEqual(before);
+  });
+
+  test('is counted when another process commits while lif copies the files', async () => {
+    const { from } = await boardLeftBehind();
+    const held = new Database(from);
+    held.run(insert('Before'));
+    const writer = new Database(from);
+    await withoutCounting(from, () => {
+      writer.run(insert('x'.repeat(20_000)));
+    });
+    writer.run(insert('After'));
+    const tmpdir = await temporaryDirectory();
+    const file = Bun.file.bind(Bun);
+    let committed = false;
+    // lif asks for the log of its copy as soon as the copy is made.
+    const spy = spyOn(Bun, 'file').mockImplementation((path, options) => {
+      const name = typeof path === 'string' ? path : '';
+      if (!committed && name.startsWith(tmpdir)) {
+        committed = true;
+        held.run(insert('Meanwhile'));
+      }
+      return file(name, options);
+    });
+
+    try {
+      expect(await countTasks({ tmpdir }, from)).toEqual({ isKept: true, tasks: 4 });
+      expect(committed).toBe(true);
+    } finally {
+      spy.mockRestore();
+      writer.close();
+      held.close();
+    }
   });
 
   test('is counted in a second database', async () => {

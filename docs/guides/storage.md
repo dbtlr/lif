@@ -145,9 +145,9 @@ If a command says that the database log is damaged, SQLite cannot read every
 change in `lif.db-wal`. It would leave those changes out without a word and
 then write over them, so lif stops and leaves both files as they are.
 
-- **If the message gives a command,** run it first. It copies the log to another
-  name or folder, such as `lif.db-wal-unused`, puts a copy of `lif.db` in its
-  place, and removes the damaged log. Then close every other program that has
+- **If the message gives a command,** run it first. It copies the log to a new
+  folder, such as `lif.db-unused`, puts a copy of `lif.db` in its place, and
+  removes the damaged log. Then close every other program that has
   the board open, and run lif again. In the other order, a program that closes
   can empty the log before you have a copy, or write the damage into `lif.db`.
   The board can now lack recent tasks. Keep the copy of the log, which can be

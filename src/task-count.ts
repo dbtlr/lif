@@ -193,10 +193,14 @@ const tryCount = async (path: string, tmpdir: string): Promise<TaskCount | undef
       return undefined;
     }
     const log = Bun.file(`${copy}-wal`);
-    // Before it is opened, because SQLite writes over what it passes over. The copy has no index.
-    const state = (await log.exists())
-      ? stateOfLog(await log.bytes(), await indexOf(path))
-      : undefined;
+    const bytes = (await log.exists()) ? await log.bytes() : new Uint8Array();
+    const index = await indexOf(path);
+    // A commit since the copy was made would be in the index, and not in the log of the copy.
+    if ((await stateOf(path)) !== before) {
+      return undefined;
+    }
+    // Before it is opened, because SQLite writes over what it passes over.
+    const state = stateOfLog(bytes, index);
     return countIn(new Database(copy, { create: false, readwrite: true, strict: true }), state);
   } finally {
     await rm(folder, { force: true, recursive: true });
