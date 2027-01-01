@@ -109,9 +109,10 @@ const INDEX_VERSION = 3_007_000;
  * counted, so that its writer was killed before it could report it. SQLite sets the change counter of
  * the index to zero when it makes the index again from the log, and it then no longer knows what it passed over.
  * So the counter must cover every readable commit. In a later round an index that was made again in
- * that round can reach their number too, because SQLite then keeps the salts, and one that was not
- * has counted an earlier round as well. The index has the byte order of the machine, which is
- * little-endian wherever lif runs.
+ * that round can reach their number too, because SQLite then keeps the salts. One that was not has
+ * usually counted an earlier round as well, so there the counter must be higher, and lif stops in the
+ * rare case where it is not. The index has the byte order of the machine, which is little-endian
+ * wherever lif runs.
  */
 const isNeverCounted = (
   log: DataView,
@@ -158,8 +159,14 @@ export const stateOfLog = (bytes: Uint8Array, index: Uint8Array): LogState => {
     : { damage: 'SQLite cannot read every change in it', hasCommit };
 };
 
-/** The bytes of a database `file` with every commit that SQLite reads in the log `bytes`, which is valid. */
+/**
+ * The bytes of a database `file` with every commit that SQLite reads in the log `bytes`. Its header was
+ * valid a moment ago, and another process can have emptied the log since.
+ */
 export const joinLog = (file: Buffer, bytes: Buffer): Buffer => {
+  if (bytes.length < HEADER_BYTES) {
+    return file;
+  }
   const log = viewOf(bytes);
   const frameBytes = sizeOfFrame(log);
   const { end } = readRound(log);

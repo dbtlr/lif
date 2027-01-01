@@ -146,11 +146,12 @@ change in `lif.db-wal`. It would leave those changes out without a word and
 then write over them, so lif stops and leaves both files as they are.
 
 - **If the message gives a command,** run it first. It copies the log to another
-  name or folder, such as `lif.db-wal-unused`, and removes the original. Then
-  close every other program that has the board open, and run lif again. In the
-  other order, a program that closes can empty the log before you have a copy.
-  The board can now lack recent tasks. Keep the copy, which can be the only one
-  that holds them.
+  name or folder, such as `lif.db-wal-unused`, puts a copy of `lif.db` in its
+  place, and removes the damaged log. Then close every other program that has
+  the board open, and run lif again. In the other order, a program that closes
+  can empty the log before you have a copy, or write the damage into `lif.db`.
+  The board can now lack recent tasks. Keep the copy of the log, which can be
+  the only one that holds them.
 - **If the message says that the database is not whole without the log,**
   follow [A damaged database](#a-damaged-database).
 
@@ -164,8 +165,8 @@ missing when:
 - the last change is damaged, after a power cut, in a copy of the files that
   was made while the board was in use, or when another program had locked the
   board for itself
-- the first change is damaged, and another program or an older lif wrote to the
-  board before this lif looked
+- a change is damaged, and another program or an older lif used the board before
+  this lif looked, and wrote over the lost changes or emptied the log
 
 In a rare case lif stops although nothing is lost: a command was killed just
 before its change was counted, and the file that shows this, `lif.db-shm`, is

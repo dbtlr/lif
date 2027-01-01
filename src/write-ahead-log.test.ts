@@ -381,3 +381,10 @@ describe('counted commits behind a damaged one', () => {
     expect(damage).toBe('SQLite cannot read every change in it');
   });
 });
+
+test('a log that was emptied meanwhile joins with its database to the database alone', async () => {
+  const log = await logOf('add(2);');
+  const file = await readFile(databaseOf(log));
+
+  expect(joinLog(file, Buffer.alloc(0))).toEqual(file);
+});

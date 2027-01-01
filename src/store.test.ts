@@ -1496,6 +1496,41 @@ describe('a damaged log beside a whole database', () => {
     expect(await titles(root)).toContain('In the file');
   });
 
+  test('is not written into the database by a program that closes after the command', async () => {
+    const root = await temporaryDirectory();
+    await runLif(root, ['init', '--prefix', 'lif']);
+    await runLif(root, ['add', 'In the file']);
+    const file = join(root, '.lif', 'lif.db');
+    const other = Bun.spawn(
+      [
+        process.execPath,
+        '--no-env-file',
+        '-e',
+        `const { Database } = require('bun:sqlite');
+         const database = new Database(${JSON.stringify(file)});
+         database.run(${JSON.stringify(insert('Logged'))});
+         console.log('ready');
+         process.stdin.once('data', () => { database.close(); process.exit(); });`,
+      ],
+      { stdin: 'pipe', stdout: 'pipe' },
+    );
+    await other.stdout.getReader().read();
+    // The text of a task, which no check of the database finds.
+    const title = (await readFile(`${file}-wal`)).indexOf('In the file');
+
+    expect(title).toBeGreaterThan(0);
+
+    await overwrite(`${file}-wal`, title, title + 2);
+
+    const mock = await runLif(root, ['list']);
+    await runPrinted(root, mock.stderr.text, 'cp');
+    await other.stdin.write('close');
+    await other.stdin.end();
+    await other.exited;
+
+    expect(await titles(root)).toEqual(['In the file']);
+  });
+
   test('does not make lif call a database damaged that it cannot read', async () => {
     const { from, root } = await damagedLog();
     await chmod(from, 0o000);
@@ -1630,6 +1665,32 @@ describe('a log with a commit that was never counted, from one killed writer', (
 
     expect(await titles(root)).toEqual(ALL);
   });
+
+  test.each(['list', 'doctor'])(
+    'does not stay in the log when lif %s is not the last to close the database',
+    async (command) => {
+      const { root, to } = await boardLeftBehind();
+      await runLif(root, ['init']);
+      await runLif(root, ['list']);
+      const held = new Database(to);
+      // SQLite opens the files with the first question.
+      held.query('SELECT 1 FROM task').get();
+      const writer = new Database(to);
+      writer.run(insert('Before'));
+      await withoutCounting(to, () => {
+        writer.run(insert('x'.repeat(20_000)));
+      });
+      writer.run(insert('After'));
+      writer.close();
+
+      const mock = await runLif(root, [command]);
+      const log = await stat(`${to}-wal`);
+      held.close();
+
+      expect(mock.exitCode).toBe(0);
+      expect(log.size).toBe(0);
+    },
+  );
 
   test('does not hide that the database is damaged', async () => {
     const { from, root } = await withLeftover('in place');
