@@ -322,8 +322,8 @@ const isWritable = async (path: string): Promise<boolean> => {
   }
 };
 
-/** Whether these bytes of a database file make a whole lif database without its log. */
-const isWholeAlone = (bytes: Buffer): boolean => {
+/** Whether these bytes make a whole lif database. */
+const isWhole = (bytes: Buffer): boolean => {
   let database: Database | undefined;
   try {
     database = openInMemory(bytes);
@@ -382,7 +382,7 @@ const damagedLog = async (
       { cause: error },
     );
   }
-  if (!isWholeAlone(bytes)) {
+  if (!isWhole(bytes)) {
     return new DatabaseError(
       problem,
       `The database beside it is not whole without it, so ${setAside(path)}`,
@@ -395,29 +395,38 @@ const damagedLog = async (
 };
 
 /**
- * Fails when the database file at `path` and its log, which holds a commit, have no tables together. It
- * opens neither. What lif cannot read is met again when the database is opened.
+ * Asks `question` about the database file at `path` with its log `log`, without opening either. Answers
+ * `undefined` for what lif cannot read.
  */
-const requireTablesIn = async (path: string, log: string): Promise<void> => {
-  let database: Database | undefined;
+const askTogether = async (
+  path: string,
+  log: string,
+  question: (bytes: Buffer) => boolean,
+): Promise<boolean | undefined> => {
   try {
-    database = openInMemory(joinLog(await readFile(path), await readFile(log)));
-    if (database !== undefined && isWithoutTables(database)) {
-      throw damaged(path, NO_TABLES);
-    }
+    return question(joinLog(await readFile(path), await readFile(log)));
   } catch (error) {
     if (storageCode(error) === undefined) {
       throw error;
     }
+    return undefined;
+  }
+};
+
+/** Whether these bytes make a whole database without any table. */
+const isTableless = (bytes: Buffer): boolean => {
+  const database = openInMemory(bytes);
+  try {
+    return database !== undefined && isWithoutTables(database);
   } finally {
     database?.close();
   }
 };
 
-/** What the log at `path` says. One that lif cannot read is met again when the database is opened. */
-const stateOfLogAt = async (path: string): Promise<LogState> => {
+/** What the log of the database at `file` says. One that lif cannot read is met again when it is opened. */
+const stateOfLogOf = async (file: string): Promise<LogState> => {
   try {
-    return await readLog(path);
+    return await readLog(file);
   } catch (error) {
     if (storageCode(error) === undefined) {
       throw error;
@@ -435,7 +444,7 @@ const stateOfLogAt = async (path: string): Promise<LogState> => {
 const requireWholeBesideLog = async (path: string, folder: string | undefined): Promise<void> => {
   const file = (await endOfLink(path)) ?? path;
   const log = `${file}-wal`;
-  const { damage, hasCommit } = await stateOfLogAt(log);
+  const { damage, hasCommit, hasLeftover } = await stateOfLogOf(file);
   if (damage !== undefined) {
     throw await damagedLog(file, log, damage, folder);
   }
@@ -444,9 +453,14 @@ const requireWholeBesideLog = async (path: string, folder: string | undefined): 
   }
   // SQLite makes the index of the log as read-only as the database, and then nothing can write it.
   if (!(await isWritable(path))) {
-    if (hasCommit) {
-      await requireTablesIn(file, log);
+    if (hasCommit && (await askTogether(file, log, isTableless)) === true) {
+      throw damaged(path, NO_TABLES);
     }
+    return;
+  }
+  // The first connection would take away the proof that nothing was lost, and a check after this one
+  // would stop. When the two are not whole, or another process writes them now, SQLite says so below.
+  if (hasLeftover && (await askTogether(file, log, isWhole)) === true) {
     return;
   }
   let database: Database | undefined;

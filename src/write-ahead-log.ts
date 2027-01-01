@@ -14,7 +14,7 @@ const FRAME_HEADER_BYTES = 24;
 const MAGIC = 931_071_618;
 
 /** How long to wait before a log that looks damaged is read again, and for how long to go on so. */
-const STILL_MS = 10;
+const STILL_MS = 100;
 const CHANGE_TIMEOUT_MS = 2000;
 
 export type LogState = {
@@ -22,7 +22,15 @@ export type LogState = {
   readonly damage?: string;
   /** Whether the log holds a commit that SQLite reads. */
   readonly hasCommit: boolean;
+  /**
+   * Set when a commit that SQLite never counted is behind the ones it reads. Only the index of the log
+   * proves that, and the first connection that opens the database makes the index again.
+   */
+  readonly hasLeftover?: true;
 };
+
+const viewOf = (bytes: Uint8Array): DataView =>
+  new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
 /** The two running sums of a log. Each one goes on from the one before it. */
 type Sums = readonly [number, number];
@@ -59,8 +67,8 @@ type Round = {
   readonly commits: number;
   /** Where the last of those commits ends. */
   readonly end: number;
-  /** Whether a commit with the salts of this round is at or behind the first frame that SQLite does not take. */
-  readonly hasMore: boolean;
+  /** How many commits with the salts of this round are at or behind the first frame that SQLite does not take. */
+  readonly left: number;
 };
 
 const sizeOfFrame = (log: DataView): number => FRAME_HEADER_BYTES + log.getUint32(8);
@@ -71,6 +79,7 @@ const readRound = (log: DataView): Round => {
   const salts: Sums = [log.getUint32(16), log.getUint32(20)];
   let sums: Sums = [log.getUint32(24), log.getUint32(28)];
   let commits = 0;
+  let left = 0;
   let end = HEADER_BYTES;
   let isRead = true;
   for (let at = HEADER_BYTES; at + frameBytes <= log.byteLength; at += frameBytes) {
@@ -85,20 +94,53 @@ const readRound = (log: DataView): Round => {
       commits += 1;
       end = at + frameBytes;
     } else if (isCommit && isCurrent) {
-      return { commits, end, hasMore: true };
+      left += 1;
     }
   }
-  return { commits, end, hasMore: false };
+  return { commits, end, left };
 };
 
-const viewOf = (bytes: Uint8Array): DataView =>
-  new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+/** The size of one of the two copies of the header that the index of a log starts with. */
+const INDEX_COPY_BYTES = 48;
+const INDEX_VERSION = 3_007_000;
 
 /**
- * What the bytes of a log say. A killed writer leaves an unfinished change, and SQLite leaves the
- * commits of an earlier round behind those of the current one. Neither is damage.
+ * Whether the `index` of a log proves that the one commit that is left behind the readable ones was never
+ * counted, so that its writer was killed before it could report it. SQLite sets the change counter of
+ * the index to zero when it makes the index again from the log, and it then no longer knows what it passed over.
+ * So the counter must cover every readable commit. In a later round an index that was made again in
+ * that round can reach their number too, because SQLite then keeps the salts, and one that was not
+ * has counted an earlier round as well. The index has the byte order of the machine, which is
+ * little-endian wherever lif runs.
  */
-export const stateOfLog = (bytes: Uint8Array): LogState => {
+const isNeverCounted = (
+  log: DataView,
+  { commits, end, left }: Round,
+  index: Uint8Array,
+): boolean => {
+  const copies = [0, INDEX_COPY_BYTES].map((at) => index.subarray(at, at + INDEX_COPY_BYTES));
+  if (left !== 1 || index.length < 2 * INDEX_COPY_BYTES || !Bun.deepEquals(copies[0], copies[1])) {
+    return false;
+  }
+  const header = viewOf(index);
+  const counted = header.getUint32(8, true);
+  const isLaterRound = log.getUint32(12) > 0;
+  return (
+    header.getUint32(0, true) === INDEX_VERSION &&
+    header.getUint8(12) === 1 &&
+    holds(header, 32, [log.getUint32(16), log.getUint32(20)]) &&
+    header.getUint32(16, true) === (end - HEADER_BYTES) / sizeOfFrame(log) &&
+    counted > 0 &&
+    (isLaterRound ? counted > commits : counted >= commits)
+  );
+};
+
+/**
+ * What the bytes of a log say, with those of its `index` beside it. A killed writer leaves an unfinished
+ * change, and SQLite leaves the commits of an earlier round behind those of the current one. Neither
+ * is damage, and neither is a commit that was never counted.
+ */
+export const stateOfLog = (bytes: Uint8Array, index: Uint8Array): LogState => {
   if (bytes.length < HEADER_BYTES) {
     return { hasCommit: false };
   }
@@ -106,9 +148,14 @@ export const stateOfLog = (bytes: Uint8Array): LogState => {
   if (!isHeader(log)) {
     return { damage: 'its header is not valid', hasCommit: false };
   }
-  const { commits, hasMore } = readRound(log);
-  const hasCommit = commits > 0;
-  return hasMore ? { damage: 'SQLite cannot read every change in it', hasCommit } : { hasCommit };
+  const round = readRound(log);
+  const hasCommit = round.commits > 0;
+  if (round.left === 0) {
+    return { hasCommit };
+  }
+  return isNeverCounted(log, round, index)
+    ? { hasCommit, hasLeftover: true }
+    : { damage: 'SQLite cannot read every change in it', hasCommit };
 };
 
 /** The bytes of a database `file` with every commit that SQLite reads in the log `bytes`, which is valid. */
@@ -142,26 +189,31 @@ const bytesOf = async (path: string): Promise<Uint8Array> => {
   }
 };
 
+/** The bytes of the log of the database at `file`, and of the index of the log. */
+const logAndIndex = (file: string): Promise<[Uint8Array, Uint8Array]> =>
+  Promise.all([bytesOf(`${file}-wal`), bytesOf(`${file}-shm`)]);
+
 /**
- * What the log at `path` says. Another process can write it while it is read, and it then looks
+ * What the log of the database at `file` says. It opens neither. Another process can write it while it is read, and it then looks
  * damaged, so it is damaged only when it still says so once it did not change for a moment, or when it did at every look
  * until the time was up.
  */
-export const readLog = async (path: string): Promise<LogState> => {
+export const readLog = async (file: string): Promise<LogState> => {
   const deadline = Date.now() + CHANGE_TIMEOUT_MS;
-  let bytes = await bytesOf(path);
+  let [log, index] = await logAndIndex(file);
   for (;;) {
-    const state = stateOfLog(bytes);
+    const state = stateOfLog(log, index);
     if (state.damage === undefined) {
       return state;
     }
     // oxlint-disable-next-line eslint/no-await-in-loop -- Each look waits for the one before it.
     await Bun.sleep(STILL_MS);
     // oxlint-disable-next-line eslint/no-await-in-loop -- As above.
-    const later = await bytesOf(path);
-    if (Buffer.compare(bytes, later) === 0 || Date.now() > deadline) {
-      return stateOfLog(later);
+    const [laterLog, laterIndex] = await logAndIndex(file);
+    const isStill = Buffer.compare(log, laterLog) === 0 && Buffer.compare(index, laterIndex) === 0;
+    if (isStill || Date.now() > deadline) {
+      return stateOfLog(laterLog, laterIndex);
     }
-    bytes = later;
+    [log, index] = [laterLog, laterIndex];
   }
 };

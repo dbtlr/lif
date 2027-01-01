@@ -192,9 +192,14 @@ const tryCount = async (path: string, tmpdir: string): Promise<TaskCount | undef
     if (!(await copyDatabase(path, copy))) {
       return undefined;
     }
-    const log = Bun.file(`${copy}-wal`);
-    // Before it is opened, because SQLite writes over what it passes over.
-    const state = (await log.exists()) ? stateOfLog(await log.bytes()) : undefined;
+    const [log, index] = [Bun.file(`${copy}-wal`), Bun.file(`${path}-shm`)];
+    // Before it is opened, because SQLite writes over what it passes over. The copy has no index.
+    const state = (await log.exists())
+      ? stateOfLog(
+          await log.bytes(),
+          (await index.exists()) ? await index.bytes() : new Uint8Array(),
+        )
+      : undefined;
     return countIn(new Database(copy, { create: false, readwrite: true, strict: true }), state);
   } finally {
     await rm(folder, { force: true, recursive: true });
@@ -352,7 +357,7 @@ export const canBelongTogether = async (
       return false;
     }
     // lif stops for such a log beside its database too, so the two would not work.
-    const state = await readLog(`${missing}-wal`);
+    const state = await readLog(missing);
     if (state.damage !== undefined) {
       return false;
     }

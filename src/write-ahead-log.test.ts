@@ -1,14 +1,33 @@
 import { Database } from 'bun:sqlite';
 import { describe, expect, spyOn, test } from 'bun:test';
-import { readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { copyFile, readFile, rm, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 
-import { temporaryDirectory } from './testing';
+import { temporaryDirectory, withoutCounting } from './testing';
 import { joinLog, readLog, stateOfLog } from './write-ahead-log';
 
 /** The size of the header of a log, and of a frame with its page. */
 const HEADER_BYTES = 32;
 const FRAME_BYTES = 24 + 4096;
+
+/** Runs `script` with the `database` at `file` in a process that is then killed. */
+const runKilled = async (file: string, script: string): Promise<void> => {
+  const ran = Bun.spawn(
+    [
+      process.execPath,
+      '--no-env-file',
+      '-e',
+      `const { Database } = require('bun:sqlite');
+       const database = new Database(${JSON.stringify(file)});
+       ${script}
+       process.kill(process.pid, 'SIGKILL');`,
+    ],
+    { cwd: dirname(file), stderr: 'inherit' },
+  );
+  await ran.exited;
+
+  expect(ran.signalCode).toBe('SIGKILL');
+};
 
 /**
  * The write-ahead log that `script` leaves when the process that runs it is killed. The script has
@@ -17,27 +36,15 @@ const FRAME_BYTES = 24 + 4096;
 const logOf = async (script: string): Promise<string> => {
   const root = await temporaryDirectory();
   const file = join(root, 'a.db');
-  const ran = Bun.spawn(
-    [
-      process.execPath,
-      '--no-env-file',
-      '-e',
-      `const { Database } = require('bun:sqlite');
-       const database = new Database(${JSON.stringify(file)});
-       database.run('PRAGMA journal_mode = WAL');
-       database.run('CREATE TABLE t (a)');
-       const add = (rows) => {
-         for (let row = 0; row < rows; row += 1) database.run("INSERT INTO t VALUES (hex(zeroblob(900)))");
-       };
-       ${script}
-       process.kill(process.pid, 'SIGKILL');`,
-    ],
-    { cwd: root, stderr: 'inherit' },
+  await runKilled(
+    file,
+    `database.run('PRAGMA journal_mode = WAL');
+     database.run('CREATE TABLE t (a)');
+     const add = (rows) => {
+       for (let row = 0; row < rows; row += 1) database.run("INSERT INTO t VALUES (hex(zeroblob(900)))");
+     };
+     ${script}`,
   );
-  await ran.exited;
-
-  expect(ran.signalCode).toBe('SIGKILL');
-
   return `${file}-wal`;
 };
 
@@ -52,6 +59,9 @@ const rowsIn = (file: string): number => {
     database.close();
   }
 };
+
+/** The database whose log is at `log`. */
+const databaseOf = (log: string): string => log.slice(0, -'-wal'.length);
 
 const START_AGAIN = "database.run('PRAGMA wal_checkpoint(RESTART)');";
 
@@ -77,7 +87,7 @@ describe('the write-ahead log of a killed writer', () => {
   test.each(WHOLE)('that %s is not damaged', async (_, script, hasCommit) => {
     const log = await logOf(script);
 
-    expect(await readLog(log)).toEqual({ hasCommit });
+    expect(await readLog(databaseOf(log))).toEqual({ hasCommit });
   });
 
   test('that holds commits of an earlier round has them after its own', async () => {
@@ -95,7 +105,7 @@ describe('the write-ahead log of a killed writer', () => {
     const bytes = await readFile(log);
     await writeFile(log, bytes.subarray(0, -100));
 
-    expect(await readLog(log)).toEqual({ hasCommit: true });
+    expect(await readLog(databaseOf(log))).toEqual({ hasCommit: true });
   });
 });
 
@@ -108,7 +118,7 @@ describe('a write-ahead log', () => {
   ])('that %s holds no commit and is not damaged', async (_, size) => {
     const log = await logOf('add(1);');
     const bytes = await readFile(log);
-    const file = size === undefined ? `${log}-missing` : log;
+    const file = size === undefined ? `${databaseOf(log)}-missing` : databaseOf(log);
     if (size !== undefined) {
       await writeFile(log, bytes.subarray(0, size));
     }
@@ -118,7 +128,7 @@ describe('a write-ahead log', () => {
 
   test('is damaged wherever a damaged frame makes SQLite read less', async () => {
     const log = await logOf('add(6);');
-    const database = log.slice(0, -'-wal'.length);
+    const database = databaseOf(log);
     const [file, whole] = await Promise.all([readFile(database), readFile(log)]);
     const frames = (whole.length - HEADER_BYTES) / FRAME_BYTES;
 
@@ -130,7 +140,9 @@ describe('a write-ahead log', () => {
       // oxlint-disable-next-line eslint/no-await-in-loop -- Each round uses the same files.
       await Promise.all([writeFile(database, file), writeFile(log, bytes)]);
 
-      expect(stateOfLog(bytes).damage).toBe('SQLite cannot read every change in it');
+      expect(stateOfLog(bytes, new Uint8Array()).damage).toBe(
+        'SQLite cannot read every change in it',
+      );
       expect(rowsIn(database)).toBeLessThan(6);
     }
   });
@@ -140,7 +152,7 @@ describe('a write-ahead log', () => {
     const bytes = await readFile(log);
     await writeFile(log, bytes.fill(0, 0, HEADER_BYTES));
 
-    const found = await readLog(log);
+    const found = await readLog(databaseOf(log));
 
     expect(found.damage).toBe('its header is not valid');
   });
@@ -154,7 +166,7 @@ describe('a write-ahead log', () => {
     });
 
     try {
-      expect(await readLog(log)).toEqual({ hasCommit: true });
+      expect(await readLog(databaseOf(log))).toEqual({ hasCommit: true });
       expect(sleep).toHaveBeenCalledTimes(1);
     } finally {
       sleep.mockRestore();
@@ -166,7 +178,7 @@ test.each(WHOLE)(
   'a log that %s joins with its database to what SQLite reads',
   async (_, script) => {
     const log = await logOf(script);
-    const file = log.slice(0, -'-wal'.length);
+    const file = databaseOf(log);
     const bytes = joinLog(await readFile(file), await readFile(log));
     // The two bytes that say that a database has a write-ahead log, which one in memory cannot.
     const joined = Database.deserialize(bytes.fill(1, 18, 20));
@@ -179,3 +191,147 @@ test.each(WHOLE)(
     expect(count?.rows).toBe(rowsIn(file));
   },
 );
+
+const LONG = `INSERT INTO t VALUES ('${'x'.repeat(20_000)}')`;
+const SHORT = "INSERT INTO t VALUES ('short')";
+
+/**
+ * The files of a database after the commit `LONG` was written and never counted, and `SHORT` was written over its
+ * start. In a `later` round of the log, older commits were there before. The database stays open until the files
+ * are copied, as if every process was killed.
+ */
+const uncounted = async ({ later = false, times = 1 } = {}): Promise<string> => {
+  const root = await temporaryDirectory();
+  const file = join(root, 'open.db');
+  const held = new Database(file);
+  held.run('PRAGMA journal_mode = WAL');
+  held.run('CREATE TABLE t (a)');
+  held.run(SHORT);
+  if (later) {
+    held.run('PRAGMA wal_checkpoint(RESTART)');
+    held.run(SHORT);
+  }
+  for (let time = times; time > 0; time -= 1) {
+    const writer = new Database(file);
+    const row = LONG.replace(/x+/, 'x'.repeat(20_000 * time));
+    // oxlint-disable-next-line eslint/no-await-in-loop -- Each commit goes over the one before it.
+    await withoutCounting(file, () => {
+      writer.run(row);
+    });
+    writer.close();
+  }
+  const next = new Database(file);
+  next.run(SHORT);
+  const killed = join(root, 'a.db');
+  await Promise.all(
+    ['', '-wal', '-shm'].map((part) => copyFile(`${file}${part}`, `${killed}${part}`)),
+  );
+  next.close();
+  held.close();
+  return killed;
+};
+
+/** Changes the bytes of the file at `path` in place. */
+const change = async (path: string, edit: (bytes: Buffer) => unknown): Promise<void> => {
+  const bytes = await readFile(path);
+  edit(bytes);
+  await writeFile(path, bytes);
+};
+
+/** Writes the number `value` at `at` into both copies of the header of an index. */
+const inBoth = (at: number, value: number) => (bytes: Buffer) => {
+  bytes.writeUInt32LE(value, at);
+  bytes.writeUInt32LE(value, at + 48);
+};
+
+describe('a commit that was never counted, behind the ones that SQLite reads', () => {
+  test.each([{ later: false }, { later: true }])('is no damage, %o', async (round) => {
+    const file = await uncounted(round);
+
+    expect(await readLog(file)).toEqual({ hasCommit: true, hasLeftover: true });
+    expect(rowsIn(file)).toBe(round.later ? 3 : 2);
+  });
+
+  test.each([
+    ['is missing', (path: string) => rm(path)],
+    ['is cut short', (path: string) => writeFile(path, new Uint8Array(50))],
+    [
+      'has two copies that differ',
+      (path: string) => change(path, (bytes) => bytes.writeUInt32LE(9, 8)),
+    ],
+    [
+      'is not ready',
+      (path: string) => change(path, (bytes) => bytes.fill(0, 12, 13).fill(0, 60, 61)),
+    ],
+    ['has another format', (path: string) => change(path, inBoth(0, 1))],
+    ['is of another round', (path: string) => change(path, inBoth(32, 1))],
+    ['counts more than SQLite reads', (path: string) => change(path, inBoth(16, 9))],
+    ['was made again', (path: string) => change(path, inBoth(8, 0))],
+    ['was made again and counted one commit', (path: string) => change(path, inBoth(8, 1))],
+  ])('is taken for damage when the index %s', async (_, spoil) => {
+    const file = await uncounted();
+    await spoil(`${file}-shm`);
+
+    const { damage } = await readLog(file);
+
+    expect(damage).toBe('SQLite cannot read every change in it');
+  });
+
+  test('is taken for damage in a later round when the index counted only what is there', async () => {
+    const file = await uncounted({ later: true });
+    // Two commits of this round can be read. An index made again in this round counts no more than those.
+    await change(`${file}-shm`, inBoth(8, 2));
+
+    const { damage } = await readLog(file);
+
+    expect(damage).toBeString();
+  });
+
+  test('is taken for damage when there is more than one', async () => {
+    const file = await uncounted({ times: 2 });
+
+    const { damage } = await readLog(file);
+
+    expect(damage).toBeString();
+  });
+
+  test('is taken for damage once a program that only reads made the index again', async () => {
+    const file = await uncounted();
+    const reader = new Database(file, { readonly: true });
+    reader.query('SELECT * FROM t').all();
+    reader.close();
+
+    const { damage } = await readLog(file);
+
+    expect(damage).toBeString();
+  });
+});
+
+/** Leaves a log of five commits in a later round, damages the frame at `frame`, and runs `then` on it. */
+const damagedAndThen = async (frame: number, then: string): Promise<string> => {
+  const log = await logOf(`add(9); ${START_AGAIN} for (let i = 0; i < 5; i += 1) add(1);`);
+  await change(log, (bytes) => {
+    const at = HEADER_BYTES + frame * FRAME_BYTES + 1000;
+    bytes.fill('X', at, at + 8);
+  });
+  if (then !== '') {
+    await runKilled(databaseOf(log), then);
+  }
+  return log;
+};
+
+describe('counted commits behind a damaged one', () => {
+  test.each(
+    [
+      ['nothing happened since', ''],
+      ['another program read', "database.query('SELECT 1 FROM sqlite_schema').get();"],
+      ['another program wrote', "database.run('INSERT INTO t VALUES (1)');"],
+    ].flatMap(([name = '', then = '']) => [0, 1, 2].map((frame) => [name, frame, then] as const)),
+  )('stay damage when %s, at frame %d', async (_, frame, then) => {
+    const log = await damagedAndThen(frame, then);
+
+    const { damage } = await readLog(databaseOf(log));
+
+    expect(damage).toBe('SQLite cannot read every change in it');
+  });
+});

@@ -42,6 +42,7 @@ import {
   snapshot,
   temporaryDirectory,
   titles,
+  withoutCounting,
 } from './testing';
 
 const boardIn = async (): Promise<Board> => {
@@ -1577,6 +1578,79 @@ describe('a damaged log beside a whole database', () => {
 
     expect(mock.stderr.text).toContain(`The database log at ${from}-wal has no database beside it`);
     expect(mock.stderr.text).not.toContain('`mv');
+  });
+});
+
+/** A board with a commit that was never counted in its log, as one killed lif leaves it, and no process left. */
+const withLeftover = async (place: 'in place' | 'left behind') => {
+  const paths = await boardLeftBehind();
+  const from = place === 'in place' ? paths.to : paths.from;
+  if (place === 'in place') {
+    await runLif(paths.root, ['init']);
+    // A copy has a write-ahead log only once lif has used it.
+    await runLif(paths.root, ['list']);
+  }
+  const held = new Database(from);
+  held.run(insert('Before'));
+  const writer = new Database(from);
+  await withoutCounting(from, () => {
+    writer.run(insert('x'.repeat(20_000)));
+  });
+  writer.run(insert('After'));
+  const parts = ['', '-wal', '-shm'].map((part) => `${from}${part}`);
+  await Promise.all(parts.map((part) => copyFile(part, `${part}.killed`)));
+  writer.close();
+  held.close();
+  await Promise.all(parts.map((part) => rename(`${part}.killed`, part)));
+  return { ...paths, from };
+};
+
+describe('a log with a commit that was never counted, from one killed writer', () => {
+  const ALL = ['Made outside git', 'Before', 'After'];
+
+  test.each(['in place', 'left behind'] as const)('stops no command, %s', async (place) => {
+    for (const command of COMMANDS) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- Each command gets a board of its own.
+      const { root } = await withLeftover(place);
+      // oxlint-disable-next-line eslint/no-await-in-loop -- As above.
+      const mock = await runLif(root, command.split(' '));
+
+      expect(mock.stdout.text + mock.stderr.text).not.toContain('damaged');
+      // oxlint-disable-next-line eslint/no-await-in-loop -- As above.
+      expect(await titles(root)).toEqual(command === 'add More' ? [...ALL, 'More'] : ALL);
+    }
+  });
+
+  test('keeps its proof when lif stops for another reason', async () => {
+    const { from, root } = await withLeftover('in place');
+    await chmod(dirname(from), 0o555);
+
+    await runLif(root, ['doctor']);
+    await chmod(dirname(from), 0o755);
+
+    expect(await titles(root)).toEqual(ALL);
+  });
+
+  test('does not hide that the database is damaged', async () => {
+    const { from, root } = await withLeftover('in place');
+    await overwrite(from, 2 * PAGE_BYTES);
+    const before = await contentOf(from);
+
+    const mock = await runLif(root, ['list']);
+
+    expect(mock.stderr.text).toContain(`${from} is damaged (`);
+    expect(await contentOf(from)).toEqual(before);
+  });
+
+  test('is counted in a second database', async () => {
+    const { from, root, to } = await withLeftover('left behind');
+    await mkdir(dirname(to));
+    await copyFile(from, to);
+    await age(to);
+
+    const mock = await runLif(root, ['list']);
+
+    expect(mock.stderr.text).toContain(`${from} holds 3 tasks.`);
   });
 });
 

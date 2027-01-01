@@ -157,14 +157,20 @@ then write over them, so lif stops and leaves both files as they are.
 Do not put the log back after you have used the board. It can damage what you
 recorded since.
 
-lif cannot notice all damage. A log that was cut short, or that is damaged in
-certain places in its last change, looks like one that a killed command left.
-lif then goes on without the changes that are missing at the end.
+lif does not notice all damage. It goes on without the changes that are
+missing when:
 
-In a rare case lif stops although nothing is damaged: one command was killed
-just as it finished writing, and another was killed while it wrote over the
-same place. The advice is the same. The log that you set aside can still hold
-recent tasks.
+- the log was cut short, or is damaged in certain places in its last change
+- the last change is damaged, after a power cut, in a copy of the files that
+  was made while the board was in use, or when another program had locked the
+  board for itself
+- the first change is damaged, and another program or an older lif wrote to the
+  board before this lif looked
+
+In a rare case lif stops although nothing is lost: a command was killed just
+before its change was counted, and the file that shows this, `lif.db-shm`, is
+missing or was made again by another process. The advice is the same. The copy
+of the log can hold recent tasks.
 
 ## A log without its database
 

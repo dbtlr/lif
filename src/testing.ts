@@ -2,6 +2,7 @@ import {
   appendFile,
   mkdir,
   mkdtemp,
+  open,
   readdir,
   readFile,
   realpath,
@@ -269,4 +270,23 @@ export const editConfig = async (root: string, change: (text: string) => string)
   const file = join(root, '.lif', 'config.yaml');
   const text = await readFile(file, 'utf8');
   await writeFile(file, change(text));
+};
+
+/** The size of the header of the index of a log (`lif.db-shm`), with its second copy. */
+const INDEX_HEADER_BYTES = 96;
+
+/**
+ * Runs `work`, which commits to the database at `file`, and then sets the index of the log back. The log
+ * is then as a writer leaves it that is killed before SQLite counts its commit. Another connection must
+ * have the database open.
+ */
+export const withoutCounting = async (file: string, work: () => void): Promise<void> => {
+  const before = await readFile(`${file}-shm`);
+  work();
+  const index = await open(`${file}-shm`, 'r+');
+  try {
+    await index.write(before, 0, INDEX_HEADER_BYTES, 0);
+  } finally {
+    await index.close();
+  }
 };
