@@ -24,7 +24,7 @@ Going on would hide those tasks without a word. A relocation would delete a log 
 
 **lif opens a database to write only when nothing in its write-ahead log would be lost.** SQLite passes over what it cannot read in the log, and the next write can overwrite it. When the last connection closes, and it can write, SQLite writes the log into the database and then empties or deletes the log. So lif first checks the database and its log without changing either. lif stops, says which of them is damaged, and leaves both as they are in three cases: the header of the log fails its checksum, the log holds a commit of its current round that SQLite would pass over, or the two do not make a whole lif database.
 
-An unfinished change at the end of the current round is not damage, because a killed writer leaves one. Neither are the commits of an earlier round that can follow it, because the database already holds them. lif cannot tell a log that was cut short, or whose last commit lost its salts or its commit mark, from such a log, so it goes on.
+An unfinished change at the end of the current round is not damage, because a killed writer leaves one. Neither are the commits of an earlier round that can follow it, because the database already holds them. lif cannot tell a log that was cut short, or whose last commit lost its salts or its commit mark, from such a log, so it goes on. The other way round, when a writer is killed before SQLite counts its last commit, and another one is killed while it writes over that commit, what is left looks like damage, so lif stops.
 
 Going on with a damaged log would destroy what may be the only copy of recent tasks.
 

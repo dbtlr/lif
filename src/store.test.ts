@@ -1031,16 +1031,18 @@ const runKilled = async (cwd: string, script: string): Promise<void> => {
   }
 };
 
-/** Adds the task `title` to the database at `file` as a writer that is killed after its commit does. */
-const addAndDie = (file: string, title: string): Promise<void> =>
+/** Adds each of the tasks `added` to the database at `file` as a writer that is killed after its last commit does. */
+const addAndDie = (file: string, ...added: string[]): Promise<void> =>
   runKilled(
     dirname(file),
     `const { Database } = require('bun:sqlite');
      const database = new Database(${JSON.stringify(file)});
      database.run('PRAGMA wal_checkpoint(TRUNCATE)');
-     database
-       .query("INSERT INTO task (title, state, position, created_at) VALUES (?, 'todo', 9, '')")
-       .run(${JSON.stringify(title)});
+     for (const title of ${JSON.stringify(added)}) {
+       database
+         .query("INSERT INTO task (title, state, position, created_at) VALUES (?, 'todo', 9, '')")
+         .run(title);
+     }
      process.kill(process.pid, 'SIGKILL');`,
   );
 
@@ -1303,6 +1305,236 @@ describe('a damaged database beside a log that holds a task', () => {
     await overwrite(from, 0, 100);
 
     expect(await titles(root)).toEqual(['Made outside git']);
+  });
+});
+
+/** The bytes of a frame of a write-ahead log that come before its page, and of the log before its first frame. */
+const FRAME_HEADER_BYTES = 24;
+const LOG_HEADER_BYTES = 32;
+
+/** Where the frame at `index` of a write-ahead log starts. */
+const frameAt = (index: number): number =>
+  LOG_HEADER_BYTES + index * (FRAME_HEADER_BYTES + PAGE_BYTES);
+
+/** Each part of a log of three tasks whose damage makes SQLite pass over at least one of them. */
+const LOG_DAMAGE = [
+  ['its header', 0, LOG_HEADER_BYTES],
+  ['its first page', 100, 110],
+  ['the middle', frameAt(4) + 200, frameAt(4) + 210],
+  ['its last commit', frameAt(8) + 200, frameAt(8) + 210],
+] as const;
+
+/** A left-behind board beside a log of three tasks, whose bytes from `start` to `end` are damaged. */
+const damagedLog = async (start = 100, end = 110) => {
+  const paths = await boardLeftBehind();
+  await addAndDie(paths.from, 'First', 'Second', 'Third');
+  await overwrite(`${paths.from}-wal`, start, end);
+  return { ...paths, log: `${paths.from}-wal` };
+};
+
+const COMMANDS = ['list', 'add More', 'guide', 'doctor', 'init'] as const;
+
+/** Puts a whole database without tables in the place of the one at `file`. */
+const withoutTables = async (file: string): Promise<void> => {
+  const database = new Database(`${file}.other`);
+  database.run('VACUUM');
+  database.close();
+  await rename(`${file}.other`, file);
+};
+
+describe('a damaged log beside a whole database', () => {
+  test.each(
+    LOG_DAMAGE.flatMap(([part, start, end]) =>
+      COMMANDS.map((command) => [part, command, start, end] as const),
+    ),
+  )('in %s, is kept when lif %s reports it', async (_, command, start, end) => {
+    const { from, log, root, to } = await damagedLog(start, end);
+    const before = await contentOf(from);
+
+    const mock = await runLif(root, command.split(' '));
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stdout.text + mock.stderr.text).toContain(
+      `The database log at ${log} is damaged (`,
+    );
+    expect(await contentOf(from)).toEqual(before);
+    expect(await Bun.file(to).exists()).toBe(false);
+  });
+
+  test.each(COMMANDS)('is reported by lif %s when lif.db is read-only', async (command) => {
+    const { from, log, root } = await damagedLog();
+    await chmod(from, 0o444);
+    const before = await contentOf(from);
+
+    const mock = await runLif(root, command.split(' '));
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stdout.text + mock.stderr.text).toContain(
+      `The database log at ${log} is damaged (`,
+    );
+    expect(await contentOf(from)).toEqual(before);
+  });
+
+  test('is kept where a link at lif.db ends', async () => {
+    const { from, root } = await boardLeftBehind();
+    const target = join(root, 'board.db');
+    await rename(from, target);
+    await symlink(target, from);
+    await addAndDie(from, 'Logged');
+    await overwrite(`${target}-wal`, 100, 110);
+    const before = await contentOf(target);
+
+    const mock = await runLif(root, ['list']);
+
+    expect(mock.stderr.text).toContain(`The database log at ${target}-wal is damaged (`);
+    expect(await contentOf(target)).toEqual(before);
+  });
+
+  test('is set aside by the command in the message, and the board works again', async () => {
+    const { log, root } = await damagedLog();
+    const before = await readFile(log);
+
+    const mock = await runLif(root, ['list']);
+    await runPrinted(root, mock.stderr.text, 'mv');
+
+    expect(await titles(root)).toEqual(['Made outside git']);
+
+    await runLif(root, ['add', 'Later']);
+
+    expect(await titles(root)).toEqual(['Made outside git', 'Later']);
+    expect(await readFile(`${log}-unused`)).toEqual(before);
+  });
+
+  test('is never moved over one that was set aside before', async () => {
+    const { log, root } = await damagedLog();
+    await writeFile(`${log}-unused`, 'an earlier one');
+    const before = await readFile(log);
+
+    const mock = await runLif(root, ['list']);
+    await runPrinted(root, mock.stderr.text, 'mv');
+
+    expect(await readFile(`${log}-unused`, 'utf8')).toBe('an earlier one');
+    expect(await readFile(`${log}-unused-2`)).toEqual(before);
+    expect(await titles(root)).toEqual(['Made outside git']);
+  });
+
+  test('is not advised to move alone when lif.db is not whole without it', async () => {
+    const { from, root } = await boardLeftBehind();
+    await addAndDie(from, 'First', 'Second', 'Third');
+    // As a lif that was killed while it wrote the log into the database leaves it.
+    await overwrite(from, PAGE_BYTES, 2 * PAGE_BYTES);
+    await overwrite(`${from}-wal`, frameAt(4) + 200, frameAt(4) + 210);
+    const before = await contentOf(from);
+
+    const mock = await runLif(root, ['list']);
+
+    expect(mock.stderr.text).toContain(`The database log at ${from}-wal is damaged (`);
+    expect(mock.stderr.text).toContain(
+      'move every file in that folder whose name starts with lif.db',
+    );
+    expect(mock.stderr.text).not.toContain('`mv');
+    expect(await contentOf(from)).toEqual(before);
+  });
+
+  test('is not advised to move alone when lif.db has no tables', async () => {
+    const { from, root } = await damagedLog();
+    await withoutTables(from);
+
+    const mock = await runLif(root, ['list']);
+
+    expect(mock.stderr.text).toContain(
+      'move every file in that folder whose name starts with lif.db',
+    );
+    expect(mock.stderr.text).not.toContain('`mv');
+  });
+
+  test('stops lif when it belongs to a second database that seems to hold nothing', async () => {
+    const { from, root, to } = await boardLeftBehind();
+    await mkdir(dirname(to));
+    await copyFile(from, to);
+    await age(to);
+    change(from, 'DELETE FROM log; DELETE FROM task');
+    await addAndDie(from, 'Logged');
+    await overwrite(`${from}-wal`, 100, 110);
+    const before = await contentOf(from);
+
+    const mock = await runLif(root, ['list']);
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stderr.text).toContain(
+      `cannot tell whether the one at ${from} holds anything, because its log is damaged.`,
+    );
+    expect(await contentOf(from)).toEqual(before);
+  });
+
+  test('does not stop lif beside a database that a relocation emptied', async () => {
+    const { from, root } = await killedRelocation('after');
+    const other = await damagedLog();
+    await copyFile(other.log, `${from}-wal`);
+
+    expect(await titles(root)).toEqual(['Made outside git']);
+  });
+
+  test('is not offered a database that it would be joined with', async () => {
+    const { from, root, to } = await damagedLog();
+    await mkdir(dirname(to));
+    await rename(from, to);
+
+    const mock = await runLif(root, ['list']);
+
+    expect(mock.stderr.text).toContain(`The database log at ${from}-wal has no database beside it`);
+    expect(mock.stderr.text).not.toContain('`mv');
+  });
+});
+
+describe('a whole database without tables beside a log that holds a task', () => {
+  test.each(COMMANDS)('is damaged, and lif %s keeps the log', async (command) => {
+    const { from, root } = await boardLeftBehind();
+    await addAndDie(from, 'Logged');
+    await withoutTables(from);
+    const before = await contentOf(from);
+
+    const mock = await runLif(root, command.split(' '));
+
+    expect(mock.exitCode).toBe(1);
+    expect(mock.stdout.text + mock.stderr.text).toContain(
+      `The database at ${from} is damaged (it has no tables).`,
+    );
+    expect(await contentOf(from)).toEqual(before);
+  });
+
+  test('stops lif when it is a second database', async () => {
+    const { from, root, to } = await boardLeftBehind();
+    await mkdir(dirname(to));
+    await copyFile(from, to);
+    await age(to);
+    await addAndDie(from, 'Logged');
+    await withoutTables(from);
+
+    const mock = await runLif(root, ['list']);
+
+    expect(mock.stderr.text).toContain(
+      `cannot tell whether the one at ${from} holds anything, because it is damaged.`,
+    );
+  });
+
+  test('is not meant by a new database whose tables are in the log alone', async () => {
+    const { from, root } = await boardLeftBehind();
+    await rm(from);
+    await runKilled(
+      dirname(from),
+      `const { Database } = require('bun:sqlite');
+       const database = new Database(${JSON.stringify(from)});
+       database.run('PRAGMA journal_mode = WAL');
+       database.transaction(() => {
+         for (const migration of ${JSON.stringify(MIGRATIONS)}) database.run(migration);
+         database.run('PRAGMA user_version = ${MIGRATIONS.length}');
+       })();
+       database.run(${JSON.stringify(insert('Logged'))});
+       process.kill(process.pid, 'SIGKILL');`,
+    );
+
+    expect(await titles(root)).toEqual(['Logged']);
   });
 });
 

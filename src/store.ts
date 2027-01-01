@@ -6,6 +6,7 @@ import {
   link,
   mkdir,
   readdir,
+  readFile,
   rename,
   rm,
   stat,
@@ -23,9 +24,12 @@ import type { Board, FoundBoard } from './board';
 import { readConfig } from './config';
 import { canBeFile, endOfLink, NO_LINKS } from './files';
 import { MIGRATIONS, RELOCATED_VERSION } from './migrations';
-import { linkCheckout, LIST, sentence } from './refusals';
-import { loneLog } from './task-count';
+import { commandOr, linkCheckout, LIST, sentence, unusedName } from './refusals';
+import { shellWord } from './shell';
+import { loneLog, openInMemory } from './task-count';
 import type { LoneLog } from './task-count';
+import { readLog } from './write-ahead-log';
+import type { LogState } from './write-ahead-log';
 
 /** How long a writer waits for another one before it gives up. */
 const BUSY_TIMEOUT_MS = 5000;
@@ -278,15 +282,19 @@ const namesAfter = (migrations: readonly string[]): string[] => {
 /**
  * Fails when the database lacks a table or an index of its version, or has one of a later version. It
  * is then the database of another program, or its version is damaged. What a person added is left alone,
- * except at version 0, where a database that lif is making has nothing yet.
+ * except at version 0, where a database that lif is making has nothing yet. The first commit that lif
+ * writes to its log brings the tables, so one without any is not lif's when its log `hasCommit`.
  */
-const requireSchema = (database: Database): void => {
+const requireSchema = (database: Database, hasCommit: boolean): void => {
   const row = database.query<{ user_version: number }, []>('PRAGMA user_version').get();
   const version = row?.user_version ?? 0;
   if (version === RELOCATED_VERSION) {
     return;
   }
   const names = namesIn(database);
+  if (version === 0 && names.length === 0 && hasCommit) {
+    throw damaged(database.filename, 'it has no tables');
+  }
   const found = new Set(names);
   // Of a newer lif, only the first table is known.
   const known = version > MIGRATIONS.length ? MIGRATIONS.slice(0, 1) : MIGRATIONS;
@@ -311,14 +319,77 @@ const isWritable = async (path: string): Promise<boolean> => {
   }
 };
 
+/** Whether the database file at `path` makes a whole lif database without its log. */
+const isWholeAlone = async (path: string): Promise<boolean> => {
+  let database: Database | undefined;
+  try {
+    database = openInMemory(await readFile(path));
+    if (database === undefined) {
+      return false;
+    }
+    requireWhole(database);
+    requireSchema(database, true);
+    return true;
+  } catch (error) {
+    if (error instanceof DatabaseError || storageCode(error) !== undefined) {
+      return false;
+    }
+    throw error;
+  } finally {
+    database?.close();
+  }
+};
+
 /**
- * Fails when the database is damaged and has a write-ahead log that holds something. SQLite writes that
+ * The failure for a log that SQLite would pass over a part of, beside the database at `path`. What can
+ * be read of the log is not offered to be kept: the database can have been written since, and older
+ * pages would damage it.
+ */
+const damagedLog = async (path: string, log: string, damage: string): Promise<DatabaseError> => {
+  const problem = `The database log at ${escapeControlCharacters(log)} is damaged (${damage}). It can hold recent tasks.`;
+  if (!(await isWholeAlone(path))) {
+    return new DatabaseError(
+      problem,
+      `The database beside it is not whole without it, so ${setAside(path)}`,
+    );
+  }
+  const unused = await unusedName(log);
+  const move = commandOr(
+    [log],
+    `mv -n ${shellWord(log)} ${shellWord(unused)}`,
+    `rename ${escapeControlCharacters(log)}`,
+  );
+  return new DatabaseError(
+    problem,
+    `Set it aside and keep it: ${move}. Then run the command again. The board then shows only what the database file holds.`,
+  );
+};
+
+/** What the log at `path` says. One that lif cannot read is met again when the database is opened. */
+const stateOfLogAt = async (path: string): Promise<LogState> => {
+  try {
+    return await readLog(path);
+  } catch (error) {
+    if (storageCode(error) === undefined) {
+      throw error;
+    }
+    return { hasCommit: false };
+  }
+};
+
+/**
+ * Fails when the database has a damaged write-ahead log, or is damaged beside one that holds something. SQLite writes that
  * log into the database when the last connection closes, also when it found damage, unless that
  * connection only reads. The two are read together, because the log can hold a whole copy of what is
  * damaged in the file.
  */
 const requireWholeBesideLog = async (path: string): Promise<void> => {
-  const log = `${(await endOfLink(path)) ?? path}-wal`;
+  const file = (await endOfLink(path)) ?? path;
+  const log = `${file}-wal`;
+  const { damage, hasCommit } = await stateOfLogAt(log);
+  if (damage !== undefined) {
+    throw await damagedLog(file, log, damage);
+  }
   // SQLite makes the index of the log as read-only as the database, and then nothing can write it.
   if (((await sizeOf(log)) ?? 0) === 0 || !(await isWritable(path))) {
     return;
@@ -331,7 +402,7 @@ const requireWholeBesideLog = async (path: string): Promise<void> => {
     // In one transaction, because another lif can upgrade the database meanwhile.
     opened.transaction(() => {
       requireWhole(opened);
-      requireSchema(opened);
+      requireSchema(opened, hasCommit);
     })();
   } catch (error) {
     if (error instanceof DatabaseError || isDamage(error)) {
@@ -353,7 +424,7 @@ const requireWholeBesideLog = async (path: string): Promise<void> => {
 
 /**
  * Fails when the database is an empty file, or is missing beside a log that holds something, or
- * is damaged beside a write-ahead log that does. It is asked before SQLite opens the file to write, because SQLite deletes the
+ * is damaged beside a write-ahead log that does, or has a damaged one. It is asked before SQLite opens the file to write, because SQLite deletes the
  * log beside an empty database, which can hold the only copy of recent tasks, and takes a file of one
  * byte for an empty one. Where the file system has hard links, lif itself never leaves an empty one:
  * see `publishNew`.

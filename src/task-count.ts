@@ -12,6 +12,8 @@ import type { Host } from '@loomcli/core';
 
 import { canBeFile, codeOf, endOfLink, isSame, isSymbolicLink } from './files';
 import { MIGRATIONS, RELOCATED_VERSION } from './migrations';
+import { readLog, stateOfLog } from './write-ahead-log';
+import type { LogState } from './write-ahead-log';
 
 /** What makes a database one that lif never passes over, as a condition in SQL: anything recorded. */
 const IS_KEPT =
@@ -94,11 +96,10 @@ const sizeOf = async (path: string): Promise<number> => {
 const HEADER_BYTES = 100;
 
 /**
- * Opens a copy in memory, or answers `undefined` when the file is too short to be a database. The
- * file must have no log, which this cannot read.
+ * Opens the `bytes` of a database file in memory, or answers `undefined` when they are too few to be
+ * a database. This does not read the log of the file.
  */
-const openInMemory = async (path: string): Promise<Database | undefined> => {
-  const bytes = await readFile(path);
+export const openInMemory = (bytes: Buffer): Database | undefined => {
   if (bytes.length < HEADER_BYTES) {
     return undefined;
   }
@@ -107,8 +108,14 @@ const openInMemory = async (path: string): Promise<Database | undefined> => {
   return Database.deserialize(bytes, { strict: true });
 };
 
-/** Counts in a copy, which is brought to the schema of this lif so that every table is there. */
-const countIn = (database: Database): TaskCount => {
+const isWithoutTables = (database: Database): boolean =>
+  database.query('SELECT 1 FROM sqlite_schema').get() === null;
+
+/**
+ * Counts in a copy, which is brought to the schema of this lif so that every table is there. `log` is
+ * what the log beside it says, which SQLite does not.
+ */
+const countIn = (database: Database, log: LogState = { hasCommit: false }): TaskCount => {
   try {
     const row = database.query<{ user_version: number }, []>('PRAGMA user_version').get();
     const version = row?.user_version ?? 0;
@@ -118,9 +125,16 @@ const countIn = (database: Database): TaskCount => {
     if (version > MIGRATIONS.length) {
       return { remedy: 'upgrade lif', unknown: 'a newer lif wrote it' };
     }
+    if (log.damage !== undefined) {
+      return { unknown: 'its log is damaged' };
+    }
     // A damaged page can look like an empty table.
     const checked = database.query<{ quick_check: string }, []>('PRAGMA quick_check(1)').get();
     if (checked?.quick_check !== 'ok') {
+      return { unknown: 'it is damaged' };
+    }
+    // Every commit that lif writes to a log comes with the tables, or after them.
+    if (version === 0 && log.hasCommit && isWithoutTables(database)) {
       return { unknown: 'it is damaged' };
     }
     for (const migration of MIGRATIONS.slice(version)) {
@@ -163,16 +177,20 @@ const tryCount = async (path: string, tmpdir: string): Promise<TaskCount | undef
     return { unknown: 'it is damaged' };
   }
   if (!hasLog) {
-    const copy = await openInMemory(path);
+    const copy = openInMemory(await readFile(path));
     const count: TaskCount = copy === undefined ? { unknown: 'it is damaged' } : countIn(copy);
     return (await stateOf(path)) === before ? count : undefined;
   }
   const folder = await mkdtemp(join(tmpdir, 'lif-'));
   try {
     const copy = join(folder, basename(path));
-    return (await copyDatabase(path, copy))
-      ? countIn(new Database(copy, { create: false, readwrite: true, strict: true }))
-      : undefined;
+    if (!(await copyDatabase(path, copy))) {
+      return undefined;
+    }
+    const log = Bun.file(`${copy}-wal`);
+    // Before it is opened, because SQLite writes over what it passes over.
+    const state = (await log.exists()) ? stateOfLog(await log.bytes()) : undefined;
+    return countIn(new Database(copy, { create: false, readwrite: true, strict: true }), state);
   } finally {
     await rm(folder, { force: true, recursive: true });
   }
@@ -326,6 +344,10 @@ export const canBelongTogether = async (
   try {
     // SQLite takes such a file for an empty database, and lif stops for it as damaged.
     if ((await sizeOf(file)) < 2) {
+      return false;
+    }
+    // lif stops for such a log beside its database too, so the two would not work.
+    if ((await readLog(`${missing}-wal`)).damage !== undefined) {
       return false;
     }
     folder = await mkdtemp(join(tmpdir, 'lif-'));

@@ -254,10 +254,10 @@ const moveBoard = async (
   return `${start} ${move}, and run the command again.${another}`;
 };
 
-/** A name beside `folder` for what is set aside, which nothing has yet. */
-const unusedName = async (folder: string, attempt = 1): Promise<string> => {
-  const name = `${folder}-unused${attempt === 1 ? '' : `-${attempt}`}`;
-  return (await isTaken(name)) ? unusedName(folder, attempt + 1) : name;
+/** A name beside `path` for what is set aside, which nothing has yet. */
+export const unusedName = async (path: string, attempt = 1): Promise<string> => {
+  const name = `${path}-unused${attempt === 1 ? '' : `-${attempt}`}`;
+  return (await isTaken(name)) ? unusedName(path, attempt + 1) : name;
 };
 
 /** How to keep either of two databases, once git leads every worktree to both. An emptied one is not offered. */

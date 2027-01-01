@@ -1,0 +1,2 @@
+- Stop when `lif.db-wal`, the log of the database, is damaged. SQLite leaves out the changes that it cannot read, so lif did not show those tasks, and then emptied the log or, in `lif init`, deleted it. lif now keeps both files and gives the command that sets the log aside. `lif doctor` lists it as `database-unusable`.
+- Stop when `lif.db` is a whole database without tables and its log holds changes. lif showed an empty board and emptied the log.
