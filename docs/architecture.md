@@ -22,15 +22,17 @@ A log that holds something beside a symbolic link at `lif.db` stops lif even whe
 
 Going on would hide those tasks without a word. A relocation would delete a log beside the link, and a new database beside a log can cost the tasks in it. SQLite deletes the log when it makes the database file itself. It writes a write-ahead log into a database that was made whole elsewhere and put there, for which the log was not made.
 
-**lif opens a database to write only when nothing in its write-ahead log would be lost.** When the last connection that can write closes, SQLite writes the log into the database and empties it, and it passes over what it cannot read. So lif first checks the database and its log without changing either. When the log holds a commit that SQLite would pass over, or the two do not make a whole lif database, lif stops and leaves both as they are. An unfinished change at the end of a log is not damage, because a killed writer leaves one.
+**lif opens a database to write only when nothing in its write-ahead log would be lost.** SQLite passes over what it cannot read in the log, and the next write can overwrite it. When the last connection closes, and it can write, SQLite writes the log into the database and then empties or deletes the log. So lif first checks the database and its log without changing either. lif stops, says which of them is damaged, and leaves both as they are in three cases: the header of the log fails its checksum, the log holds a commit of its current round that SQLite would pass over, or the two do not make a whole lif database.
 
-Going on would destroy what may be the only copy of recent tasks.
+An unfinished change at the end of the current round is not damage, because a killed writer leaves one. Neither are the commits of an earlier round that can follow it, because the database already holds them. lif cannot tell a log that was cut short, or whose last commit lost its salts or its commit mark, from such a log, so it goes on.
+
+Going on with a damaged log would destroy what may be the only copy of recent tasks.
 
 **A database that a relocation emptied is never taken for an empty board.** When the file marked as relocated is where lif would keep the board's database, under the shared git directory or, outside git, in `.lif/`, lif stops. It says that the file holds no tasks, and that they are in the database it was relocated to.
 
 A new database there would hide that the tasks are somewhere else.
 
-**A database that holds anything recorded is never passed over.** A linked worktree that git told the wrong checkout can start a second database under the shared git directory. When lif would use the database under the shared git directory and the one in `.lif/` holds a task, a group, or a direction, lif stops and names both, even when the one it would use holds nothing. A person chooses. lif does not merge them. When lif cannot read the one in `.lif/` to tell, it does not pass over it without a word. From a place where git does not lead lif to both, lif cannot tell that there are two.
+**A database that holds anything recorded is never passed over.** A linked worktree that git told the wrong checkout can start a second database under the shared git directory. When lif would use the database under the shared git directory and the one in `.lif/` holds a task, a group, or a direction, lif stops and names both, even when the one it would use holds nothing. A person chooses. lif does not merge them. When lif cannot read the one in `.lif/` to tell, it does not pass over it without a word. That includes one whose log is damaged, as the rule on the write-ahead log describes. From a place where git does not lead lif to both, lif cannot tell that there are two.
 
 Going on would hide what was recorded without a word, and new tasks would be added to a board that lacks it.
 
