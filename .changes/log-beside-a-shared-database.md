@@ -1,1 +1,0 @@
-- Stop when a database log in `.lif/` holds something and has no database beside it, even when there is a database under the shared Git directory. lif used that database and did not say that the log can hold recent tasks. `lif doctor` lists it as `log-without-database`.
