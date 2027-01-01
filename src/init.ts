@@ -13,7 +13,7 @@ import { prefixFrom, validPrefix } from './prefix';
 import { publish, temporaryFor, writing } from './publish';
 import { commandOr, gitCommand, hideLink, refuseSplitBoard } from './refusals';
 import { shellWord } from './shell';
-import { offerRelocation, shownPath } from './store';
+import { offerRelocation, requireBoardContent, shownPath } from './store';
 import type { BoardContext } from './store';
 
 export class BoardNotIgnoredError extends FatalError {
@@ -174,9 +174,12 @@ export const init = new Command('init', { description: 'Create the board for thi
     const alreadyExists = `A board already exists at ${shownPath(board.directory, context)}. Nothing changed.`;
     // A board directory without a config is left by an `init` that failed, so it is completed.
     if (await exists(config)) {
-      await (board.database === board.databaseHome
-        ? out.print(alreadyExists)
-        : relocate(board, context));
+      if (board.database !== board.databaseHome) {
+        await relocate(board, context);
+        return;
+      }
+      await requireBoardContent(board);
+      await out.print(alreadyExists);
       return;
     }
     await refuseSeenBoard(host, board);

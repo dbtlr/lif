@@ -126,6 +126,9 @@ first checks the two together. If `lif.db` is a link, that log is beside the
 file that it leads to. If the two do not make a whole database, lif stops and
 leaves both as they are.
 
+A whole database without any tables is damaged too when its log holds
+changes, because lif records nothing in a log before the tables are there.
+
 An empty `lif.db`, a file of zero bytes or of one, is damaged too. It is not a
 new board: on a file system with hard links, lif gives a new database its name
 only when it is complete. Task commands and `lif doctor` say so and change
@@ -135,6 +138,40 @@ A relocation that was killed can leave a `lif.db` in `.lif/` that it had
 already emptied. While the folder is in its Git repository, lif does not use
 that file, so you can leave it there. In any other place, see
 [An emptied database](#an-emptied-database).
+
+## A damaged log
+
+If a command says that the database log is damaged, SQLite cannot read every
+change in `lif.db-wal`. It would leave those changes out without a word and
+then write over them, so lif stops and leaves both files as they are.
+
+- **If the message gives a command,** run it first. It copies the log to a new
+  folder, such as `lif.db-unused`, puts a copy of `lif.db` in its place, and
+  removes the damaged log. Then close every other program that has
+  the board open, and run lif again. In the other order, a program that closes
+  can empty the log before you have a copy, or write the damage into `lif.db`.
+  The board can now lack recent tasks. Keep the copy of the log, which can be
+  the only one that holds them.
+- **If the message says that the database is not whole without the log,**
+  follow [A damaged database](#a-damaged-database).
+
+Do not put the log back after you have used the board. It can damage what you
+recorded since.
+
+lif does not notice all damage. It goes on without the changes that are
+missing when:
+
+- the log was cut short, or is damaged in certain places in its last change
+- the last change is damaged, after a power cut, in a copy of the files that
+  was made while the board was in use, or when another program had locked the
+  board for itself
+- a change is damaged, and another program or an older lif used the board before
+  this lif looked, and wrote over the lost changes or emptied the log
+
+In a rare case lif stops although nothing is lost: a command was killed just
+before its change was counted, and the file that shows this, `lif.db-shm`, is
+missing or was made again by another process. The advice is the same. The copy
+of the log can hold recent tasks.
 
 ## A log without its database
 
@@ -227,8 +264,8 @@ They move the other database out of the way with the files beside it, to
 back. If `lif-unused/` is there already, the message gives another name.
 
 lif also stops when it cannot tell what the database in `.lif/` holds. The
-file can be damaged, written by a newer lif, or closed to a
-sandboxed agent. When the database has a log, lif reads both through a copy in
+file or its log can be damaged, and the file can be written by a newer lif or
+closed to a sandboxed agent. When the database has a log, lif reads both through a copy in
 the temporary folder, so it must be able to write there.
 
 ## Separate Git directories

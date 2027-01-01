@@ -6,6 +6,7 @@ import {
   link,
   mkdir,
   readdir,
+  readFile,
   rename,
   rm,
   stat,
@@ -23,9 +24,12 @@ import type { Board, FoundBoard } from './board';
 import { readConfig } from './config';
 import { canBeFile, endOfLink, NO_LINKS } from './files';
 import { MIGRATIONS, RELOCATED_VERSION } from './migrations';
-import { linkCheckout, LIST, sentence } from './refusals';
-import { loneLog } from './task-count';
+import { commandOr, linkCheckout, LIST, sentence, unusedName } from './refusals';
+import { shellWord } from './shell';
+import { isWithoutTables, loneLog, openInMemory } from './task-count';
 import type { LoneLog } from './task-count';
+import { joinLog, readLog } from './write-ahead-log';
+import type { LogState } from './write-ahead-log';
 
 /** How long a writer waits for another one before it gives up. */
 const BUSY_TIMEOUT_MS = 5000;
@@ -255,6 +259,8 @@ const requireWhole = (database: Database): void => {
   }
 };
 
+const NO_TABLES = 'it has no tables';
+
 /** The names of the tables and indexes of a database. */
 const namesIn = (database: Database): string[] =>
   database
@@ -278,13 +284,18 @@ const namesAfter = (migrations: readonly string[]): string[] => {
 /**
  * Fails when the database lacks a table or an index of its version, or has one of a later version. It
  * is then the database of another program, or its version is damaged. What a person added is left alone,
- * except at version 0, where a database that lif is making has nothing yet.
+ * except at version 0, where a database that lif is making has nothing yet. Every commit of lif that
+ * records something comes with the tables or after them, so one without any is not whole when its log
+ * `hasCommit`.
  */
-const requireSchema = (database: Database): void => {
+const requireSchema = (database: Database, hasCommit: boolean): void => {
   const row = database.query<{ user_version: number }, []>('PRAGMA user_version').get();
   const version = row?.user_version ?? 0;
   if (version === RELOCATED_VERSION) {
     return;
+  }
+  if (hasCommit && isWithoutTables(database)) {
+    throw damaged(database.filename, NO_TABLES);
   }
   const names = namesIn(database);
   const found = new Set(names);
@@ -311,17 +322,154 @@ const isWritable = async (path: string): Promise<boolean> => {
   }
 };
 
+/** Whether these bytes make a whole lif database. */
+const isWhole = (bytes: Buffer): boolean => {
+  let database: Database | undefined;
+  try {
+    database = openInMemory(bytes);
+    if (database === undefined) {
+      return false;
+    }
+    requireWhole(database);
+    requireSchema(database, true);
+    return true;
+  } catch (error) {
+    if (error instanceof DatabaseError || error instanceof SQLiteError) {
+      return false;
+    }
+    throw error;
+  } finally {
+    database?.close();
+  }
+};
+
 /**
- * Fails when the database is damaged and has a write-ahead log that holds something. SQLite writes that
+ * The command that sets the log of the database at `path` aside. Another program can have both open. It
+ * would write into a log that was only renamed, and when it closes, SQLite can write the damage into
+ * the database. So the command copies the log and puts a copy of the database in its place, and that
+ * program keeps the old files. The copies go into a new folder that is named after `folder`. The command
+ * starts with making it, so it does nothing when it is run again, and never replaces a saved log.
+ */
+const setLogAside = async (path: string, folder: string): Promise<string> => {
+  const log = `${path}-wal`;
+  const aside = await unusedName(folder);
+  const copies = [log, path].map((file) => join(aside, basename(file)));
+  const [made, from, file, to, fresh] = [aside, log, path, ...copies].map(shellWord);
+  return commandOr(
+    [log, ...copies],
+    `mkdir ${made} && cp ${from} ${to} && cp -p ${file} ${fresh} && mv ${fresh} ${file} && rm ${from}`,
+    escapeControlCharacters(
+      `copy ${log} to another folder, put a copy of ${path} in its place, and then remove that log`,
+    ),
+  );
+};
+
+/**
+ * The failure for a log that SQLite would pass over a part of, beside the database at `path`. What can
+ * be read of the log is not offered to be kept: the database can have been written since, and older
+ * pages would damage it. The advice to close other programs comes last, because the last one that
+ * closes the database empties the log.
+ */
+const damagedLog = async (
+  path: string,
+  log: string,
+  damage: string,
+  folder: string | undefined,
+): Promise<DatabaseError> => {
+  const problem = `The database log at ${escapeControlCharacters(log)} is damaged (${damage}). It can hold recent tasks.`;
+  let bytes: Buffer;
+  try {
+    bytes = await readFile(path);
+  } catch (error) {
+    return new DatabaseError(
+      `${problem} lif cannot read the database beside it (${storageCode(error) ?? 'unknown error'}).`,
+      `Let lif read ${escapeControlCharacters(path)}, then run the command again.`,
+      { cause: error },
+    );
+  }
+  if (!isWhole(bytes)) {
+    return new DatabaseError(
+      problem,
+      `The database beside it is not whole without it, so ${setAside(path)}`,
+    );
+  }
+  return new DatabaseError(
+    problem,
+    `Set it aside and keep it: ${await setLogAside(path, folder ?? path)}. Then close every other program that has the board open, and run the command again. The board can lack what only the log holds.`,
+  );
+};
+
+/**
+ * Asks `question` about the database file at `path` with its log `log`, without opening either. Answers
+ * `undefined` for what lif cannot read.
+ */
+const askTogether = async (
+  path: string,
+  log: string,
+  question: (bytes: Buffer) => boolean,
+): Promise<boolean | undefined> => {
+  try {
+    return question(joinLog(await readFile(path), await readFile(log)));
+  } catch (error) {
+    if (storageCode(error) === undefined) {
+      throw error;
+    }
+    return undefined;
+  }
+};
+
+/** Whether these bytes make a whole database without any table. */
+const isTableless = (bytes: Buffer): boolean => {
+  const database = openInMemory(bytes);
+  try {
+    return database !== undefined && isWithoutTables(database);
+  } finally {
+    database?.close();
+  }
+};
+
+/** What the log of the database at `file` says. One that lif cannot read is met again when it is opened. */
+const stateOfLogOf = async (file: string): Promise<LogState> => {
+  try {
+    return await readLog(file);
+  } catch (error) {
+    if (storageCode(error) === undefined) {
+      throw error;
+    }
+    return { hasCommit: false };
+  }
+};
+
+/**
+ * Fails when the database has a damaged write-ahead log, or is damaged beside one that holds something. SQLite writes that
  * log into the database when the last connection closes, also when it found damage, unless that
  * connection only reads. The two are read together, because the log can hold a whole copy of what is
  * damaged in the file.
  */
-const requireWholeBesideLog = async (path: string): Promise<void> => {
-  const log = `${(await endOfLink(path)) ?? path}-wal`;
+const requireWholeBesideLog = async (
+  path: string,
+  folder: string | undefined,
+): Promise<boolean> => {
+  const file = (await endOfLink(path)) ?? path;
+  const log = `${file}-wal`;
+  const { damage, hasCommit, hasLeftover } = await stateOfLogOf(file);
+  if (damage !== undefined) {
+    throw await damagedLog(file, log, damage, folder);
+  }
+  if (((await sizeOf(log)) ?? 0) === 0) {
+    return false;
+  }
   // SQLite makes the index of the log as read-only as the database, and then nothing can write it.
-  if (((await sizeOf(log)) ?? 0) === 0 || !(await isWritable(path))) {
-    return;
+  if (!(await isWritable(path))) {
+    if (hasCommit && (await askTogether(file, log, isTableless)) === true) {
+      throw damaged(path, NO_TABLES);
+    }
+    return false;
+  }
+  // The first connection would take away the proof that nothing was lost, and a check after this one
+  // would stop. When the two are not whole, or another process writes them now, SQLite says so below.
+  if (hasLeftover && (await askTogether(file, log, isWhole)) === true) {
+    return true;
   }
   let database: Database | undefined;
   try {
@@ -331,7 +479,7 @@ const requireWholeBesideLog = async (path: string): Promise<void> => {
     // In one transaction, because another lif can upgrade the database meanwhile.
     opened.transaction(() => {
       requireWhole(opened);
-      requireSchema(opened);
+      requireSchema(opened, hasCommit);
     })();
   } catch (error) {
     if (error instanceof DatabaseError || isDamage(error)) {
@@ -349,16 +497,18 @@ const requireWholeBesideLog = async (path: string): Promise<void> => {
   } finally {
     database?.close();
   }
+  return false;
 };
 
 /**
  * Fails when the database is an empty file, or is missing beside a log that holds something, or
- * is damaged beside a write-ahead log that does. It is asked before SQLite opens the file to write, because SQLite deletes the
+ * is damaged beside a write-ahead log that does, or has a damaged one. It is asked before SQLite opens the file to write, because SQLite deletes the
  * log beside an empty database, which can hold the only copy of recent tasks, and takes a file of one
  * byte for an empty one. Where the file system has hard links, lif itself never leaves an empty one:
- * see `publishNew`.
+ * see `publishNew`. For `folder`, see `setLogAside`. Answers whether the log has a commit that was never
+ * counted, for `emptyLog`.
  */
-const requireContent = async (path: string): Promise<void> => {
+const requireContent = async (path: string, folder?: string): Promise<boolean> => {
   const size = await sizeOf(path);
   if (size === 0) {
     throw damaged(path, 'it is empty');
@@ -370,20 +520,36 @@ const requireContent = async (path: string): Promise<void> => {
   if (alone !== undefined) {
     throw missingDatabase(path, alone);
   }
-  if (size !== undefined) {
-    await requireWholeBesideLog(path);
-  }
+  return size !== undefined && (await requireWholeBesideLog(path, folder));
 };
+
+/**
+ * Asks `requireContent` about the board's database. When it is left behind, a log is set aside under the
+ * git directory, where git never sees it, whatever the board's ignore file says.
+ */
+const requireLeftContent = ({ database, databaseHome }: Board): Promise<boolean> =>
+  requireContent(database, database === databaseHome ? undefined : dirname(databaseHome));
 
 /**
  * Asks `requireContent` about the board's database, and about the place where it belongs when it is
  * left behind, where only the log of another database can be.
  */
-export const requireBoardContent = async ({ database, databaseHome }: Board): Promise<void> => {
-  await requireContent(database);
+export const requireBoardContent = async (board: Board): Promise<boolean> => {
+  const { database, databaseHome } = board;
+  const hasLeftover = await requireLeftContent(board);
   if (database !== databaseHome) {
     await requireContent(databaseHome);
   }
+  return hasLeftover;
+};
+
+/**
+ * Empties the log of a database that lif just opened, where a commit is left that was never counted. This
+ * connection took the proof of that away, and without it every later command would stop for the
+ * log. lif is not always the last to close the database, which would empty the log too.
+ */
+const emptyLog = (database: Database): void => {
+  database.run('PRAGMA wal_checkpoint(TRUNCATE)');
 };
 
 /** A board, with what stands in the way of relocating its database, when that is known. */
@@ -398,8 +564,11 @@ const removeDatabase = async (path: string): Promise<void> => {
 };
 
 /** Readies an open database for use: its waits, its log, and its schema. */
-const prepare = async (database: Database): Promise<void> => {
+const prepare = async (database: Database, hasLeftover = false): Promise<void> => {
   database.run(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+  if (hasLeftover) {
+    emptyLog(database);
+  }
   await useWriteAheadLog(database);
   database.run('PRAGMA foreign_keys = ON');
   migrate(database);
@@ -482,7 +651,7 @@ export const openStore = async (board: OpenableBoard): Promise<Database> => {
   let database: Database | undefined;
   try {
     await mkdir(dirname(board.database), { recursive: true });
-    await requireBoardContent(board);
+    const hasLeftover = await requireBoardContent(board);
     const isNew = !isLeftBehind && !(await exists(board.database));
     const create = isNew && !(await publishNew(board.database));
     if (!create) {
@@ -492,7 +661,7 @@ export const openStore = async (board: OpenableBoard): Promise<Database> => {
     if (isLeftBehind) {
       leftBehind.set(database, { canMove, home: board.databaseHome });
     }
-    await prepare(database);
+    await prepare(database, hasLeftover);
     return database;
   } catch (error) {
     database?.close();
@@ -567,7 +736,7 @@ export const inspectDatabase = async <Result>(
 ): Promise<Result | undefined> => {
   const path = board.database;
   const canMove = path !== board.databaseHome && board.checkoutFault?.kind !== 'unlinked';
-  await requireBoardContent(board);
+  const hasLeftover = await requireBoardContent(board);
   if (!(await exists(path)) && !(await canBeFile(path))) {
     await requireCreatable(path);
     return undefined;
@@ -578,6 +747,9 @@ export const inspectDatabase = async <Result>(
     await dropOtherName(path);
     database = new Database(path, { create: false, readwrite: true, strict: true });
     database.run(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+    if (hasLeftover) {
+      emptyLog(database);
+    }
     database.run('PRAGMA foreign_keys = ON');
     database.run('BEGIN IMMEDIATE');
     requireWhole(database);
@@ -648,11 +820,9 @@ export type Relocation = 'relocated' | 'already-relocated';
  * Relocates a database that is left behind to where it belongs. It holds the old database's lock
  * from before the copy until the old one is retired, so no write falls between the two.
  */
-export const relocateDatabase = async ({
-  database: from,
-  databaseHome: to,
-}: Board): Promise<Relocation> => {
-  await requireContent(from);
+export const relocateDatabase = async (board: Board): Promise<Relocation> => {
+  const { database: from, databaseHome: to } = board;
+  await requireLeftContent(board);
   // A copy put beside an old log would take in what the log holds.
   await requireContent(to);
   let database: Database | undefined;
@@ -744,7 +914,7 @@ export const offerRelocation = async (
 ): Promise<Relocation | 'left'> => {
   const { interactive, out } = context;
   // An empty database is not one to ask about.
-  await requireContent(board.database);
+  await requireLeftContent(board);
   if (interactive) {
     const from = shownPath(board.database, context);
     const folder = shownPath(dirname(board.databaseHome), context);

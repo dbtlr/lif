@@ -22,11 +22,25 @@ A log that holds something beside a symbolic link at `lif.db` stops lif even whe
 
 Going on would hide those tasks without a word. A relocation would delete a log beside the link, and a new database beside a log can cost the tasks in it. SQLite deletes the log when it makes the database file itself. It writes a write-ahead log into a database that was made whole elsewhere and put there, for which the log was not made.
 
+**lif opens a database to write only when nothing in its write-ahead log would be lost.** SQLite passes over what it cannot read in the log, and the next write can overwrite it. When the last connection closes, and it can write, SQLite writes the log into the database and then empties or deletes the log. So lif first checks the database and its log without changing either. lif stops, says which of them is damaged, and leaves both as they are in three cases: the header of the log fails its checksum, the log holds a commit of its current round that SQLite would pass over and that can have been counted, or the two do not make a whole lif database.
+
+An unfinished change at the end of the current round is not damage, because a killed writer leaves one. Neither are commits with the salts of an earlier round, which the database normally holds already. SQLite counts a commit in the index of the log (`lif.db-shm`) before it reports it as done, so a writer that is killed in between can leave one that nobody was told about. Once the next writer has written over its start, or when the writer was killed in the middle of its last frame in a later round, it looks like damage and is none.
+
+lif goes on past one such commit, and no more, only when the index shows that SQLite never counted it: the index has counted every commit that SQLite can read, was not made again since this round began, and has counted nothing behind them. The first connection to a database makes the index again, also one that only reads. So lif looks at the index before it opens the database, and does not take this proof away from a later check by opening it only to look. Once lif opens such a database to use it, it empties the log at once, so that the log does not stay without its proof. Without the proof lif stops, also when nothing is lost, such as when another process made the index again.
+
+Some losses lif does not tell from such a log, and goes on:
+
+- The log was cut short, or its last commit lost its salts or its commit mark.
+- The last commit is damaged, and the index never counted it although it was reported as done. SQLite does not force the index to disk, so after a power cut, or in a copy whose files are of different moments, it can be older than the log. A program in exclusive locking mode can leave it as it was.
+- A commit was damaged, and another program used the database before lif looked. It wrote over the commits that SQLite passed over, or was the last to close the database and emptied the log. When the first commit was the damaged one, commits that it did not write over can have the salts of an earlier round, although the database does not hold them.
+
+Going on with a damaged log would destroy what may be the only copy of recent tasks.
+
 **A database that a relocation emptied is never taken for an empty board.** When the file marked as relocated is where lif would keep the board's database, under the shared git directory or, outside git, in `.lif/`, lif stops. It says that the file holds no tasks, and that they are in the database it was relocated to.
 
 A new database there would hide that the tasks are somewhere else.
 
-**A database that holds anything recorded is never passed over.** A linked worktree that git told the wrong checkout can start a second database under the shared git directory. When lif would use the database under the shared git directory and the one in `.lif/` holds a task, a group, or a direction, lif stops and names both, even when the one it would use holds nothing. A person chooses. lif does not merge them. When lif cannot read the one in `.lif/` to tell, it does not pass over it without a word. From a place where git does not lead lif to both, lif cannot tell that there are two.
+**A database that holds anything recorded is never passed over.** A linked worktree that git told the wrong checkout can start a second database under the shared git directory. When lif would use the database under the shared git directory and the one in `.lif/` holds a task, a group, or a direction, lif stops and names both, even when the one it would use holds nothing. A person chooses. lif does not merge them. When lif cannot read the one in `.lif/` to tell, it does not pass over it without a word. That includes one whose log is damaged, as the rule on the write-ahead log describes. From a place where git does not lead lif to both, lif cannot tell that there are two.
 
 Going on would hide what was recorded without a word, and new tasks would be added to a board that lacks it.
 
