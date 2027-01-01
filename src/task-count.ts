@@ -12,7 +12,7 @@ import type { Host } from '@loomcli/core';
 
 import { canBeFile, codeOf, endOfLink, isSame, isSymbolicLink } from './files';
 import { MIGRATIONS, RELOCATED_VERSION } from './migrations';
-import { readLog, stateOfLog } from './write-ahead-log';
+import { indexOf, readLog, stateOfLog } from './write-ahead-log';
 import type { LogState } from './write-ahead-log';
 
 /** What makes a database one that lif never passes over, as a condition in SQL: anything recorded. */
@@ -192,13 +192,10 @@ const tryCount = async (path: string, tmpdir: string): Promise<TaskCount | undef
     if (!(await copyDatabase(path, copy))) {
       return undefined;
     }
-    const [log, index] = [Bun.file(`${copy}-wal`), Bun.file(`${path}-shm`)];
+    const log = Bun.file(`${copy}-wal`);
     // Before it is opened, because SQLite writes over what it passes over. The copy has no index.
     const state = (await log.exists())
-      ? stateOfLog(
-          await log.bytes(),
-          (await index.exists()) ? await index.bytes() : new Uint8Array(),
-        )
+      ? stateOfLog(await log.bytes(), await indexOf(path))
       : undefined;
     return countIn(new Database(copy, { create: false, readwrite: true, strict: true }), state);
   } finally {

@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite';
 import { describe, expect, spyOn, test } from 'bun:test';
-import { copyFile, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import { temporaryDirectory, withoutCounting } from './testing';
@@ -58,6 +58,13 @@ const rowsIn = (file: string): number => {
   } finally {
     database.close();
   }
+};
+
+/** Changes the bytes of the file at `path` in place. */
+const change = async (path: string, edit: (bytes: Buffer) => unknown): Promise<void> => {
+  const bytes = await readFile(path);
+  edit(bytes);
+  await writeFile(path, bytes);
 };
 
 /** The database whose log is at `log`. */
@@ -147,6 +154,18 @@ describe('a write-ahead log', () => {
     }
   });
 
+  test('is damaged when a frame before the last commit lost its salts, which no checksum covers', async () => {
+    const log = await logOf('add(6);');
+    await change(log, (bytes) =>
+      bytes.fill(0, HEADER_BYTES + 3 * FRAME_BYTES + 8, HEADER_BYTES + 3 * FRAME_BYTES + 16),
+    );
+
+    const { damage } = await readLog(databaseOf(log));
+
+    expect(damage).toBe('SQLite cannot read every change in it');
+    expect(rowsIn(databaseOf(log))).toBeLessThan(6);
+  });
+
   test('of zeros is damaged, although the checksum of zeros is zero', async () => {
     const log = await logOf('add(1);');
     const bytes = await readFile(log);
@@ -231,18 +250,29 @@ const uncounted = async ({ later = false, times = 1 } = {}): Promise<string> => 
   return killed;
 };
 
-/** Changes the bytes of the file at `path` in place. */
-const change = async (path: string, edit: (bytes: Buffer) => unknown): Promise<void> => {
-  const bytes = await readFile(path);
-  edit(bytes);
-  await writeFile(path, bytes);
-};
-
 /** Writes the number `value` at `at` into both copies of the header of an index. */
 const inBoth = (at: number, value: number) => (bytes: Buffer) => {
   bytes.writeUInt32LE(value, at);
   bytes.writeUInt32LE(value, at + 48);
 };
+
+test('a log that changes again while it is read is read until it holds still', async () => {
+  const log = await logOf('add(5);');
+  const whole = await readFile(log);
+  const damaged = [100, 200].map((at) => Buffer.from(whole).fill('X', at, at + 10));
+  await writeFile(log, damaged[0] ?? '');
+  const next = [damaged[1] ?? '', whole];
+  const sleep = spyOn(Bun, 'sleep').mockImplementation(async () => {
+    await writeFile(log, next.shift() ?? whole);
+  });
+
+  try {
+    expect(await readLog(databaseOf(log))).toEqual({ hasCommit: true });
+    expect(sleep).toHaveBeenCalledTimes(2);
+  } finally {
+    sleep.mockRestore();
+  }
+});
 
 describe('a commit that was never counted, behind the ones that SQLite reads', () => {
   test.each([{ later: false }, { later: true }])('is no damage, %o', async (round) => {
@@ -254,6 +284,7 @@ describe('a commit that was never counted, behind the ones that SQLite reads', (
 
   test.each([
     ['is missing', (path: string) => rm(path)],
+    ['cannot be read', (path: string) => chmod(path, 0o000)],
     ['is cut short', (path: string) => writeFile(path, new Uint8Array(50))],
     [
       'has two copies that differ',
@@ -285,6 +316,21 @@ describe('a commit that was never counted, behind the ones that SQLite reads', (
     const { damage } = await readLog(file);
 
     expect(damage).toBeString();
+  });
+
+  test('is taken for damage when SQLite reads nothing before it and the index was made again', async () => {
+    const log = await logOf("database.run('PRAGMA wal_checkpoint(TRUNCATE)'); add(1);");
+    await change(log, (bytes) => bytes.fill('X', HEADER_BYTES + 1000, HEADER_BYTES + 1008));
+    // The same in the first round of a log, whose sequence number is in its header.
+    const first = await logOf('');
+    await change(first, (bytes) => bytes.fill('X', HEADER_BYTES + 1000, HEADER_BYTES + 1008));
+    for (const path of [log, first]) {
+      new Database(databaseOf(path), { readonly: true }).query('PRAGMA user_version').get();
+      // oxlint-disable-next-line eslint/no-await-in-loop -- Two logs.
+      const { damage } = await readLog(databaseOf(path));
+
+      expect(damage).toBeString();
+    }
   });
 
   test('is taken for damage when there is more than one', async () => {

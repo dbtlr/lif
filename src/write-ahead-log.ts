@@ -189,9 +189,18 @@ const bytesOf = async (path: string): Promise<Uint8Array> => {
   }
 };
 
+/** The bytes of the index of the log of the database at `file`. One that lif cannot read proves nothing. */
+export const indexOf = async (file: string): Promise<Uint8Array> => {
+  try {
+    return await bytesOf(`${file}-shm`);
+  } catch {
+    return new Uint8Array();
+  }
+};
+
 /** The bytes of the log of the database at `file`, and of the index of the log. */
 const logAndIndex = (file: string): Promise<[Uint8Array, Uint8Array]> =>
-  Promise.all([bytesOf(`${file}-wal`), bytesOf(`${file}-shm`)]);
+  Promise.all([bytesOf(`${file}-wal`), indexOf(file)]);
 
 /**
  * What the log of the database at `file` says. It opens neither. Another process can write it while it is read, and it then looks
