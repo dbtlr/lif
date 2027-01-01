@@ -4,7 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { temporaryDirectory } from './testing';
-import { readLog, stateOfLog } from './write-ahead-log';
+import { joinLog, readLog, stateOfLog } from './write-ahead-log';
 
 /** The size of the header of a log, and of a frame with its page. */
 const HEADER_BYTES = 32;
@@ -161,3 +161,21 @@ describe('a write-ahead log', () => {
     }
   });
 });
+
+test.each(WHOLE)(
+  'a log that %s joins with its database to what SQLite reads',
+  async (_, script) => {
+    const log = await logOf(script);
+    const file = log.slice(0, -'-wal'.length);
+    const bytes = joinLog(await readFile(file), await readFile(log));
+    // The two bytes that say that a database has a write-ahead log, which one in memory cannot.
+    const joined = Database.deserialize(bytes.fill(1, 18, 20));
+    const count = joined.query<{ rows: number }, []>('SELECT count(*) AS rows FROM t').get();
+    const checked = joined.query<{ integrity_check: string }, []>('PRAGMA integrity_check').get();
+    joined.close();
+
+    expect(checked?.integrity_check).toBe('ok');
+    expect(count?.rows).toBeGreaterThan(0);
+    expect(count?.rows).toBe(rowsIn(file));
+  },
+);

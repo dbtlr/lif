@@ -127,7 +127,7 @@ file that it leads to. If the two do not make a whole database, lif stops and
 leaves both as they are.
 
 A whole database without any tables is damaged too when its log holds
-changes, because the log of a lif database never comes before its tables.
+changes, because lif records nothing in a log before the tables are there.
 
 An empty `lif.db`, a file of zero bytes or of one, is damaged too. It is not a
 new board: on a file system with hard links, lif gives a new database its name
@@ -145,10 +145,12 @@ If a command says that the database log is damaged, SQLite cannot read every
 change in `lif.db-wal`. It would leave those changes out without a word and
 then write over them, so lif stops and leaves both files as they are.
 
-- **If the message gives a command,** run it. It sets the log aside under
-  another name, such as `lif.db-wal-unused`. The board then shows only what
-  `lif.db` holds, so recent tasks can be missing. Keep the log. It can hold the
-  only copy of them.
+- **If the message gives a command,** run it first. It copies the log to another
+  name or folder, such as `lif.db-wal-unused`, and removes the original. Then
+  close every other program that has the board open, and run lif again. In the
+  other order, a program that closes can empty the log before you have a copy.
+  The board can now lack recent tasks. Keep the copy, which can be the only one
+  that holds them.
 - **If the message says that the database is not whole without the log,**
   follow [A damaged database](#a-damaged-database).
 
@@ -157,7 +159,7 @@ recorded since.
 
 lif cannot notice all damage. A log that was cut short, or that is damaged in
 certain places in its last change, looks like one that a killed command left.
-lif then goes on without that change.
+lif then goes on without the changes that are missing at the end.
 
 In a rare case lif stops although nothing is damaged: one command was killed
 just as it finished writing, and another was killed while it wrote over the

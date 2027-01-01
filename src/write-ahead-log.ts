@@ -54,25 +54,26 @@ const isHeader = (log: DataView): boolean => {
   );
 };
 
-/**
- * What the bytes of a log say. A killed writer leaves an unfinished change, and SQLite leaves the
- * commits of an earlier round behind those of the current one, which have the salts of the header. So only
- * a commit with those salts, at or after the first frame that SQLite does not take, is a loss.
- */
-export const stateOfLog = (bytes: Uint8Array): LogState => {
-  if (bytes.length < HEADER_BYTES) {
-    return { hasCommit: false };
-  }
-  const log = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (!isHeader(log)) {
-    return { damage: 'its header is not valid', hasCommit: false };
-  }
-  const frameBytes = FRAME_HEADER_BYTES + log.getUint32(8);
+/** What SQLite reads of the current round of a log: everything up to the last commit before `end`. */
+type Round = {
+  readonly commits: number;
+  /** Where the last of those commits ends. */
+  readonly end: number;
+  /** Whether a commit with the salts of this round is at or behind the first frame that SQLite does not take. */
+  readonly hasMore: boolean;
+};
+
+const sizeOfFrame = (log: DataView): number => FRAME_HEADER_BYTES + log.getUint32(8);
+
+/** Reads the current round of a log whose header is valid. Its frames have the salts of the header. */
+const readRound = (log: DataView): Round => {
+  const frameBytes = sizeOfFrame(log);
   const salts: Sums = [log.getUint32(16), log.getUint32(20)];
   let sums: Sums = [log.getUint32(24), log.getUint32(28)];
-  let hasCommit = false;
+  let commits = 0;
+  let end = HEADER_BYTES;
   let isRead = true;
-  for (let at = HEADER_BYTES; at + frameBytes <= bytes.length; at += frameBytes) {
+  for (let at = HEADER_BYTES; at + frameBytes <= log.byteLength; at += frameBytes) {
     const isCurrent = holds(log, at + 8, salts);
     const isCommit = log.getUint32(at + 4) !== 0;
     if (isRead) {
@@ -81,12 +82,52 @@ export const stateOfLog = (bytes: Uint8Array): LogState => {
       isRead = isCurrent && log.getUint32(at) !== 0 && holds(log, at + 16, sums);
     }
     if (isCommit && isRead) {
-      hasCommit = true;
+      commits += 1;
+      end = at + frameBytes;
     } else if (isCommit && isCurrent) {
-      return { damage: 'SQLite cannot read every change in it', hasCommit };
+      return { commits, end, hasMore: true };
     }
   }
-  return { hasCommit };
+  return { commits, end, hasMore: false };
+};
+
+const viewOf = (bytes: Uint8Array): DataView =>
+  new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+
+/**
+ * What the bytes of a log say. A killed writer leaves an unfinished change, and SQLite leaves the
+ * commits of an earlier round behind those of the current one. Neither is damage.
+ */
+export const stateOfLog = (bytes: Uint8Array): LogState => {
+  if (bytes.length < HEADER_BYTES) {
+    return { hasCommit: false };
+  }
+  const log = viewOf(bytes);
+  if (!isHeader(log)) {
+    return { damage: 'its header is not valid', hasCommit: false };
+  }
+  const { commits, hasMore } = readRound(log);
+  const hasCommit = commits > 0;
+  return hasMore ? { damage: 'SQLite cannot read every change in it', hasCommit } : { hasCommit };
+};
+
+/** The bytes of a database `file` with every commit that SQLite reads in the log `bytes`, which is valid. */
+export const joinLog = (file: Buffer, bytes: Buffer): Buffer => {
+  const log = viewOf(bytes);
+  const frameBytes = sizeOfFrame(log);
+  const { end } = readRound(log);
+  if (end === HEADER_BYTES) {
+    return file;
+  }
+  const pageBytes = frameBytes - FRAME_HEADER_BYTES;
+  // The mark of the last commit is the size of the database after it, in pages.
+  const joined = Buffer.alloc(log.getUint32(end - frameBytes + 4) * pageBytes);
+  file.copy(joined);
+  for (let at = HEADER_BYTES; at < end; at += frameBytes) {
+    const place = (log.getUint32(at) - 1) * pageBytes;
+    bytes.copy(joined, place, at + FRAME_HEADER_BYTES, at + frameBytes);
+  }
+  return joined;
 };
 
 /** The bytes of the file, or none when it is missing. */
@@ -103,7 +144,8 @@ const bytesOf = async (path: string): Promise<Uint8Array> => {
 
 /**
  * What the log at `path` says. Another process can write it while it is read, and it then looks
- * damaged, so it is damaged only when it still says so once it did not change for a moment.
+ * damaged, so it is damaged only when it still says so once it did not change for a moment, or when it did at every look
+ * until the time was up.
  */
 export const readLog = async (path: string): Promise<LogState> => {
   const deadline = Date.now() + CHANGE_TIMEOUT_MS;

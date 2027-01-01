@@ -108,8 +108,13 @@ export const openInMemory = (bytes: Buffer): Database | undefined => {
   return Database.deserialize(bytes, { strict: true });
 };
 
-const isWithoutTables = (database: Database): boolean =>
-  database.query('SELECT 1 FROM sqlite_schema').get() === null;
+/** Whether a database has neither tables nor a version, which one that a relocation emptied has. */
+export const isWithoutTables = (database: Database): boolean =>
+  database
+    .query(
+      'SELECT 1 FROM sqlite_schema UNION ALL SELECT 1 FROM pragma_user_version WHERE user_version <> 0',
+    )
+    .get() === null;
 
 /**
  * Counts in a copy, which is brought to the schema of this lif so that every table is there. `log` is
@@ -133,8 +138,8 @@ const countIn = (database: Database, log: LogState = { hasCommit: false }): Task
     if (checked?.quick_check !== 'ok') {
       return { unknown: 'it is damaged' };
     }
-    // Every commit that lif writes to a log comes with the tables, or after them.
-    if (version === 0 && log.hasCommit && isWithoutTables(database)) {
+    // Every commit of lif that records something comes with the tables, or after them.
+    if (log.hasCommit && isWithoutTables(database)) {
       return { unknown: 'it is damaged' };
     }
     for (const migration of MIGRATIONS.slice(version)) {
@@ -151,10 +156,10 @@ const countIn = (database: Database, log: LogState = { hasCommit: false }): Task
   }
 };
 
-/** Counts in the copy at `file`, or says that it is damaged. */
-const countOrUnknown = (file: string): TaskCount => {
+/** Counts in the copy at `file`, whose log says `log`, or says that it is damaged. */
+const countOrUnknown = (file: string, log?: LogState): TaskCount => {
   try {
-    return countIn(new Database(file, { create: false, readwrite: true, strict: true }));
+    return countIn(new Database(file, { create: false, readwrite: true, strict: true }), log);
   } catch (error) {
     if (error instanceof SQLiteError) {
       return { unknown: 'it is damaged' };
@@ -347,7 +352,8 @@ export const canBelongTogether = async (
       return false;
     }
     // lif stops for such a log beside its database too, so the two would not work.
-    if ((await readLog(`${missing}-wal`)).damage !== undefined) {
+    const state = await readLog(`${missing}-wal`);
+    if (state.damage !== undefined) {
       return false;
     }
     folder = await mkdtemp(join(tmpdir, 'lif-'));
@@ -367,7 +373,7 @@ export const canBelongTogether = async (
         }
       }),
     );
-    const count = countOrUnknown(joined);
+    const count = countOrUnknown(joined, state);
     return 'tasks' in count && count.isRetired !== true && keepsRecords(joined, alone);
   } catch (error) {
     if (error instanceof SQLiteError) {
