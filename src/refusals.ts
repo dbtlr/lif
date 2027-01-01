@@ -405,8 +405,8 @@ const refuseEmptied = async (host: BoardHost, board: FoundBoard): Promise<void> 
     board,
     escapeControlCharacters(emptied(database)),
     // Everything goes first, because the log of the emptied file would empty the one put there. SQLite
-    // finds a log by the name of its database.
-    `${git} Otherwise, first move every file in that folder whose name starts with ${name} elsewhere. Then put the database that has them there as ${name}, or a copy of it, and its log, if it has one, as ${name}-wal. Without one, lif starts an empty one.`,
+    // finds a log by the name of its database, and tells the two kinds apart by the ending.
+    `${git} Otherwise, first move every file in that folder whose name starts with ${name} elsewhere. Then put the database that has them there as ${name}, or a copy of it. If it has a log, put that there too and keep its ending: ${name}-wal or ${name}-journal. Without a database, lif starts an empty one.`,
   );
 };
 
